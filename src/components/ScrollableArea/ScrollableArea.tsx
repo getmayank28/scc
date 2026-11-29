@@ -12,6 +12,8 @@ import { ChatReplyTimeout } from "../ChatReplyTimeout/ChatReplyTimeout";
 import { renderInput } from "@/lib/utils/renderInput";
 import { BotRecommendationCreditCardProps } from "@/types/card";
 import { chatLoaderStates } from "@/lib/constants/loader";
+import FollowUpApplyCta from "../FollowUpApplyCta/FollowUpApplyCta";
+import { collectRecommendedCards, findAppliedCard } from "@/lib/utils/followUpApply";
 
 type RecommendationPayload = {
   startMessage: string;
@@ -60,6 +62,12 @@ export const ChatbotScrollableArea = ({
   }, [messages]);
 
   if (!messages) return;
+
+  // Cards already shown in this conversation: an apply reply that names one
+  // gets an "Apply for <card>" button that opens its modal in place.
+  const recommendedCards = collectRecommendedCards(
+    messages.map((m) => m?.content ?? ""),
+  );
 
 
   const getStyles = (source: MessageSource, m_id: string, content: string, type?:string) => {
@@ -171,6 +179,11 @@ export const ChatbotScrollableArea = ({
                           __html: convertBoldMarkdownToHtml(message?.content),
                         }}
                       ></p>
+                      {message?.source !== "user" &&
+                        (() => {
+                          const card = findAppliedCard(message?.content ?? "", recommendedCards);
+                          return card ? <FollowUpApplyCta card={card} /> : null;
+                        })()}
                       <div>
                         {renderInput({
                           message: message,

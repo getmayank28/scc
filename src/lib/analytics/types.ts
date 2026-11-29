@@ -65,6 +65,8 @@ export enum EventName {
   CHAT_END_JOURNEY = "chat.end_journey",
   CHAT_CARD_WHY_THIS_CLICKED = "chat.card_why_this_clicked",
   CHAT_CARD_APPLY_CLICKED = "chat.card_apply_clicked",
+  /** The "Apply for <card>" button under a follow-up reply was clicked. */
+  CHAT_FOLLOWUP_APPLY_CLICKED = "chat.followup_apply_clicked",
   CHAT_CARD_DETAIL_APPLY_CLICKED = "chat.card_detail_apply_clicked",
   CHAT_SIDEBAR_NEW_CHAT_CLICKED = "chat.sidebar_new_chat_clicked",
   CHAT_SIDEBAR_SESSION_CLICKED = "chat.sidebar_session_clicked",
@@ -603,6 +605,7 @@ export interface EventPropertiesMap {
   [EventName.CHAT_END_JOURNEY]: BaseProperties;
   [EventName.CHAT_CARD_WHY_THIS_CLICKED]: ChatCardActionProperties;
   [EventName.CHAT_CARD_APPLY_CLICKED]: ChatCardActionProperties;
+  [EventName.CHAT_FOLLOWUP_APPLY_CLICKED]: ChatCardActionProperties;
   [EventName.CHAT_CARD_DETAIL_APPLY_CLICKED]: ChatCardActionProperties;
   [EventName.CHAT_SIDEBAR_NEW_CHAT_CLICKED]: BaseProperties;
   [EventName.CHAT_SIDEBAR_SESSION_CLICKED]: ChatSidebarSessionProperties;

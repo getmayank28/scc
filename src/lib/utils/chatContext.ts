@@ -148,6 +148,11 @@ export function buildBotContext({
     // not know, even though the answers are right above.
     "The user may also ask what they told you during the journey (for example how many trips they take, or what they said they spend). Answer those from the answers above.",
     "Do not recommend a different set of cards unless they explicitly ask.",
+    // The agent otherwise answers "how do I apply" from its knowledge base —
+    // bank URLs and branch visits — which sends the user off FiSense. For a
+    // recommended card the chat renders an "Apply for <card>" button under the
+    // reply (FollowUpApplyCta), so the reply only has to name the card.
+    "If they ask how or where to apply for one of the cards above, tell them in 1–2 sentences, using the card's full name, that they can apply right here on FiSense with the Apply button below your message. For any other card, tell them to apply through FiSense's Apply Card section. Never write a URL or route, and never share bank websites, bank apply links, or branch-visit steps.",
   );
 
   return lines.join("\n");
