@@ -59,7 +59,7 @@ const AddLink = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!url || !partnerId) {
+    if (!url) {
       toast.error("Please fill required fields");
       return;
     }
@@ -75,14 +75,14 @@ const AddLink = ({
     }
 
     const body:{
-      partnerId: string;
+      partnerId?: string;
       url: string;
       priority: number;
       active: boolean;
       cardId?: string;
       bankId?:string
   } = {
-      partnerId,
+      ...(partnerId ? { partnerId } : {}),
       url,
       priority: Number(priority),
       active: active === "true",
@@ -181,7 +181,7 @@ const AddLink = ({
         {/* PARTNER */}
         <Select value={partnerId} onValueChange={setPartnerId}>
         <SelectTrigger className="!h-12 w-full border-primary-orange text-white">
-            <SelectValue placeholder="Select Partner" />
+            <SelectValue placeholder="Partner (optional)" />
           </SelectTrigger>
           <SelectContent className="relative z-[9999999999]">
             {partnersData?.map((partner) => (
