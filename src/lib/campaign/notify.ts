@@ -5,6 +5,7 @@ import CampaignClaim, {
 } from "@/models/CampaignClaim";
 import User from "@/models/User";
 import { sendTemplate } from "@/lib/whatsapp/send";
+import { isOptedOut } from "@/lib/whatsapp/conversation";
 import { festiveCard } from "./festive";
 import { inr } from "@/app/credit-card-offers/_data/festive";
 
@@ -104,7 +105,9 @@ export async function notifyClaim(
       ? "no_phone"
       : user.informationConsent === false
         ? "no_consent"
-        : null;
+        : (await isOptedOut(user.phoneNumber))
+          ? "opted_out"
+          : null;
     if (skip) {
       await CampaignClaim.updateOne({ _id: claim._id }, { $set: { [`${path}.skipped`]: skip } });
       return;
@@ -119,6 +122,8 @@ export async function notifyClaim(
       text: def.text(params),
       userId: claim.userId,
       claimId: claim._id,
+      origin: "claim",
+      category: "utility",
     });
     await CampaignClaim.updateOne(
       { _id: claim._id },

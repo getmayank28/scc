@@ -9,6 +9,8 @@ export async function sendWhatsAppOtp(
     phoneNumber,
     templateId: process.env.GUPSHUP_OTP_TEMPLATE_ID!,
     params: [otp],
+    origin: "otp",
+    category: "authentication",
     // The code itself is masked: this collection is readable from the admin side.
     text: "Your FiSense verification code is ******. It is valid for 5 minutes. Do not share this with anyone.",
   });

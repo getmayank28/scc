@@ -7,6 +7,14 @@ import type {
   ReportRange,
 } from "@/types/affiliateReport";
 import type { AdminClaimDetail, CampaignAdminReport, CampaignRange, FestiveUserRow } from "@/types/rewards";
+import type {
+  InboxConversation,
+  InboxConversationDetail,
+  InboxMessage,
+  InboxTemplate,
+  InboxView,
+  TemplatePreview,
+} from "@/types/whatsappInbox";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -259,6 +267,102 @@ export const admin = api.injectEndpoints({
       providesTags: ["WhatsApp"],
     }),
 
+    // ── WhatsApp inbox ──
+    getWaConversations: builder.query<
+      { conversations: InboxConversation[]; hasMore: boolean },
+      { view: InboxView; q?: string; limit: number }
+    >({
+      query: ({ view, q, limit }) => ({ url: "admin/whatsapp/conversations", params: { view, q: q || undefined, limit } }),
+      providesTags: [{ type: "WhatsApp", id: "LIST" }],
+    }),
+    getWaConversation: builder.query<InboxConversationDetail, string>({
+      query: (phone) => `admin/whatsapp/conversations/${phone}`,
+      providesTags: (_r, _e, phone) => [{ type: "WhatsApp", id: phone }],
+    }),
+    getWaMessages: builder.query<
+      { messages: InboxMessage[]; hasMore: boolean },
+      { phone: string; limit: number }
+    >({
+      query: ({ phone, limit }) => ({ url: `admin/whatsapp/conversations/${phone}/messages`, params: { limit } }),
+      providesTags: (_r, _e, { phone }) => [{ type: "WhatsApp", id: `MSG-${phone}` }],
+    }),
+    getWaUnreadCount: builder.query<{ count: number }, void>({
+      query: () => "admin/whatsapp/unread",
+      providesTags: [{ type: "WhatsApp", id: "UNREAD" }],
+    }),
+    sendWaText: builder.mutation<{ ok: true; id: string | null }, { phone: string; text: string }>({
+      query: ({ phone, text }) => ({ url: "admin/whatsapp/send", method: "POST", body: { phone, kind: "text", text } }),
+      invalidatesTags: (_r, _e, { phone }) => [
+        { type: "WhatsApp", id: "LIST" },
+        { type: "WhatsApp", id: "UNREAD" },
+        { type: "WhatsApp", id: phone },
+        { type: "WhatsApp", id: `MSG-${phone}` },
+      ],
+    }),
+    markWaRead: builder.mutation<{ ok: true }, string>({
+      query: (phone) => ({ url: `admin/whatsapp/conversations/${phone}/read`, method: "POST" }),
+      invalidatesTags: (_r, _e, phone) => [
+        { type: "WhatsApp", id: "LIST" },
+        { type: "WhatsApp", id: "UNREAD" },
+        { type: "WhatsApp", id: phone },
+      ],
+    }),
+    getWaTemplates: builder.query<
+      { templates: InboxTemplate[]; lastSyncedAt: string | null; syncConfigured: boolean },
+      void
+    >({
+      query: () => "admin/whatsapp/templates",
+      providesTags: [{ type: "WhatsApp", id: "TEMPLATES" }],
+    }),
+    syncWaTemplates: builder.mutation<{ total: number; added: number; removed: number }, void>({
+      query: () => ({ url: "admin/whatsapp/templates/sync", method: "POST" }),
+      invalidatesTags: [{ type: "WhatsApp", id: "TEMPLATES" }],
+    }),
+    updateWaTemplate: builder.mutation<{ ok: true }, { templateId: string; variables: string[] }>({
+      query: ({ templateId, variables }) => ({
+        url: `admin/whatsapp/templates/${encodeURIComponent(templateId)}`,
+        method: "PATCH",
+        body: { variables },
+      }),
+      invalidatesTags: [{ type: "WhatsApp", id: "TEMPLATES" }],
+    }),
+    previewWaTemplate: builder.query<TemplatePreview, { phone: string; templateId: string }>({
+      query: (body) => ({ url: "admin/whatsapp/templates/preview", method: "POST", body }),
+      keepUnusedDataFor: 0,
+    }),
+    sendWaTemplate: builder.mutation<
+      { ok: true; id: string | null },
+      { phone: string; templateId: string; params: string[] }
+    >({
+      query: ({ phone, templateId, params }) => ({
+        url: "admin/whatsapp/send",
+        method: "POST",
+        body: { phone, kind: "template", templateId, params },
+      }),
+      invalidatesTags: (_r, _e, { phone }) => [
+        { type: "WhatsApp", id: "LIST" },
+        { type: "WhatsApp", id: "UNREAD" },
+        { type: "WhatsApp", id: phone },
+        { type: "WhatsApp", id: `MSG-${phone}` },
+      ],
+    }),
+    lookupWaUsers: builder.query<
+      { users: { userId: string; name: string | null; email: string | null; phone: string }[] },
+      string
+    >({
+      query: (q) => ({ url: "admin/whatsapp/lookup", params: { q } }),
+    }),
+    updateWaConversation: builder.mutation<
+      { ok: true },
+      { phone: string; status?: "open" | "waiting" | "closed"; notes?: string }
+    >({
+      query: ({ phone, ...body }) => ({ url: `admin/whatsapp/conversations/${phone}`, method: "PATCH", body }),
+      invalidatesTags: (_r, _e, { phone }) => [
+        { type: "WhatsApp", id: "LIST" },
+        { type: "WhatsApp", id: phone },
+      ],
+    }),
+
     getEmailMessages: builder.query({
       query: ({
         page,
@@ -309,5 +413,18 @@ export const {
   useGetAffiliateHealthQuery,
   useCheckAffiliateHealthMutation,
   useGetWhatsAppMessagesQuery,
+  useGetWaConversationsQuery,
+  useGetWaConversationQuery,
+  useGetWaMessagesQuery,
+  useGetWaUnreadCountQuery,
+  useSendWaTextMutation,
+  useMarkWaReadMutation,
+  useUpdateWaConversationMutation,
+  useGetWaTemplatesQuery,
+  useSyncWaTemplatesMutation,
+  useUpdateWaTemplateMutation,
+  usePreviewWaTemplateQuery,
+  useSendWaTemplateMutation,
+  useLookupWaUsersQuery,
   useGetEmailMessagesQuery,
 } = admin;

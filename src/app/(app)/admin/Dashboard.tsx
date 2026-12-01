@@ -2,6 +2,7 @@
 import TabBar from "@/components/Tab/Tab";
 import AdminCardModule from "./cards";
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import RaisedTickets from "./Tickets";
 import AdminLinks from "./Links";
 import Partners from "./Partners/page";
@@ -14,6 +15,7 @@ import CardsUpload from "./advisor/CardsUpload";
 import MilestonesUpload from "./advisor/MilestonesUpload";
 import AffiliateAdmin from "./Affiliate";
 import CampaignAdmin from "./Campaign";
+import { useGetWaUnreadCountQuery } from "@/store/admin";
 
 const tabs = [
   {
@@ -71,13 +73,25 @@ const tabs = [
 ];
 
 const AdminDashboard = () => {
-  const [selectedValue, setSelectedValue] = useState("added-cards");
+  const searchParams = useSearchParams();
+  // ?tab=<value> opens a tab directly (e.g. links into the WhatsApp inbox).
+  const [selectedValue, setSelectedValue] = useState(() => {
+    const t = searchParams.get("tab");
+    return tabs.some((x) => x.value === t) ? t! : "added-cards";
+  });
+  const { data: waUnread } = useGetWaUnreadCountQuery(undefined, {
+    pollingInterval: 30_000,
+    skipPollingIfUnfocused: true,
+  });
+  const tabsWithBadges = tabs.map((t) =>
+    t.value === "whatsapp" && waUnread?.count ? { ...t, label: `WhatsApp (${waUnread.count})` } : t,
+  );
 
   return (
     <div className="flex flex-col gap-2 flex-wrap p-10">
       <TabBar
         value={selectedValue}
-        tabs={tabs}
+        tabs={tabsWithBadges}
         onChange={(value) => setSelectedValue(value)}
       />
       {
