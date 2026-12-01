@@ -1,23 +1,31 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import dbConnect from "@/lib/utils/dbConnet";
-import WhatsAppMessage, { WhatsAppStatus } from "@/models/WhatsAppMessage";
-import { issueChatToken } from "@/lib/utils/chatToken";
-import { joinTextMessagesByMid } from "@/lib/utils/content";
-
-// Studio bot that powers the WhatsApp conversational replies.
-// Mirrors the `whatsAppBotCommunication` RTK mutation in src/store/api.ts,
-// re-implemented with fetch because RTK hooks can't run in a server route.
-const WHATSAPP_BOT_URL = "https://agent.platform.zijus.com/api/fisensewhatsapp-5768";
+import WhatsAppMessage, {
+  type WhatsAppMedia,
+  type WhatsAppStatus,
+} from "@/models/WhatsAppMessage";
+import { toWa } from "@/lib/whatsapp/phone";
+import {
+  findUserIdByPhone,
+  optKeyword,
+  recordInbound,
+  setOptOut,
+} from "@/lib/whatsapp/conversation";
+import { botEnabled, replyWithBot } from "@/lib/whatsapp/bot";
+import { applyTemplateChange } from "@/lib/whatsapp/templates";
+import { isSafeMediaUrl } from "@/types/whatsappInbox";
 
 // Gupshup webhook receiver.
 // Configure this URL in the Gupshup dashboard:
 //   https://<host>/api/communication/whatsapp/webhook
-// Optional: set GUPSHUP_WEBHOOK_SECRET and configure the same value as a
-// custom header (e.g. `x-gupshup-secret`) in the Gupshup callback settings.
+// Authenticated by GUPSHUP_WEBHOOK_SECRET (see verifySecret for the rollout order).
+//
+// Inbound messages are stored and surfaced in the admin inbox
+// (WhatsAppConversation). Nobody replies automatically unless
+// WHATSAPP_BOT_ENABLED=true (see lib/whatsapp/bot.ts).
 
 export const dynamic = "force-dynamic";
-
-const AUTO_REPLY_TEMPLATE_ID = "5da9a967-c168-42f7-8d92-7a48992363d1";
 
 const KNOWN_STATUSES = new Set<WhatsAppStatus>([
   "enqueued",
@@ -29,6 +37,8 @@ const KNOWN_STATUSES = new Set<WhatsAppStatus>([
   "deleted",
   "other",
 ]);
+
+const MEDIA_TYPES = new Set(["image", "video", "audio", "file", "sticker"]);
 
 function normalizeStatus(value: unknown): WhatsAppStatus {
   if (typeof value !== "string") return "other";
@@ -45,27 +55,64 @@ function toDate(ts: unknown): Date | undefined {
   return new Date(n);
 }
 
-function extractText(
-  payload: Record<string, unknown> | undefined,
-): string | undefined {
-  if (!payload) return undefined;
-  const inner = payload.payload as Record<string, unknown> | undefined;
-  if (inner && typeof inner.text === "string") return inner.text as string;
-  if (typeof payload.text === "string") return payload.text as string;
-  return undefined;
+const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+
+// Text of a text message, the label of a tapped button / list item, or a media caption.
+function extractText(inner: Record<string, unknown> | undefined): string | undefined {
+  if (!inner) return undefined;
+  return str(inner.text) ?? str(inner.title) ?? str(inner.caption);
 }
 
-function verifySecret(req: NextRequest): boolean {
+function extractMedia(
+  type: string | undefined,
+  inner: Record<string, unknown> | undefined,
+): WhatsAppMedia | undefined {
+  if (!type || !MEDIA_TYPES.has(type) || !inner) return undefined;
+  const url = str(inner.url);
+  return {
+    type,
+    // The URL arrives in the webhook body, so keep it only if it's a real WhatsApp media link.
+    url: isSafeMediaUrl(url) ? url : undefined,
+    caption: str(inner.caption),
+    contentType: str(inner.contentType),
+  };
+}
+
+/**
+ * The secret can come as a header or as `?secret=` on the callback URL
+ * (simplest to set in the Gupshup dashboard). Roll out in this order:
+ *   1) add `?secret=<value>` to the callback URL in Gupshup,
+ *   2) set GUPSHUP_WEBHOOK_SECRET to the same value and redeploy.
+ *
+ * Production refuses every callback while the secret is unset (503, so
+ * Gupshup retries once it's configured): an unauthenticated webhook lets
+ * anyone forge inbound messages, including STOPs, into the admin inbox.
+ * Other environments accept unsigned callbacks when it's unset.
+ */
+function verifySecret(req: NextRequest): "ok" | "unauthorized" | "not_configured" {
   const expected = process.env.GUPSHUP_WEBHOOK_SECRET;
-  if (!expected) return true; // not configured — accept
+  if (!expected) {
+    if (process.env.VERCEL_ENV === "production") {
+      console.error("[whatsapp-webhook] GUPSHUP_WEBHOOK_SECRET is not set: refusing callbacks in production");
+      return "not_configured";
+    }
+    return "ok";
+  }
   const provided =
+    req.nextUrl.searchParams.get("secret") ??
     req.headers.get("x-gupshup-secret") ??
     req.headers.get("x-webhook-secret") ??
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  return provided === expected;
+  if (!provided) return "unauthorized";
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b) ? "ok" : "unauthorized";
 }
 
 type GupshupPayload = {
+  // Meta-style envelope Gupshup uses for template status / category events.
+  object?: string;
+  entry?: { changes?: { field?: string; value?: Record<string, unknown> }[] }[];
   app?: string;
   timestamp?: number | string;
   version?: number;
@@ -73,11 +120,12 @@ type GupshupPayload = {
   payload?: {
     id?: string;
     gsId?: string;
-    type?: string; // "sent" | "delivered" | "read" | "failed" | "text" | ...
+    type?: string; // "sent" | "delivered" | "read" | "failed" | "text" | "image" | ...
     destination?: string;
     source?: string;
     payload?: Record<string, unknown>;
     sender?: { phone?: string; name?: string };
+    context?: { id?: string; gsId?: string };
     reason?: string;
     code?: string | number;
   };
@@ -108,11 +156,13 @@ async function handleMessageEvent(body: GupshupPayload) {
   await WhatsAppMessage.findOneAndUpdate(
     { gsId },
     {
+      // A status event can beat the sender's insert; this row is then completed by it.
       $setOnInsert: {
         gsId,
         direction: "outbound",
         destination: p.destination,
         source: p.source,
+        ...(p.destination ? { phone: toWa(p.destination) } : {}),
       },
       $set: {
         status,
@@ -127,253 +177,104 @@ async function handleMessageEvent(body: GupshupPayload) {
   );
 }
 
-async function sendAutoReplyTemplate(
-  destination: string,
-  templateId: string,
-  templateParams: string[],
-) {
-  const params = new URLSearchParams({
-    source: process.env.GUPSHUP_SOURCE_NUMBER!,
-    destination,
-    "src.name": process.env.GUPSHUP_APP_NAME!,
-    template: JSON.stringify({ id: templateId, params: templateParams }),
-  });
-
-  const res = await fetch("https://api.gupshup.io/wa/api/v1/template/msg", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      apikey: process.env.GUPSHUP_API_KEY!,
-    },
-    body: params.toString(),
-  });
-
-  const text = await res.text();
-  let data: Record<string, unknown> = {};
-  try {
-    data = JSON.parse(text);
-  } catch {
-    /* non-JSON response — keep raw text */
+/**
+ * Template status / category changes (Meta can re-categorise or pause a
+ * template after approval). Documented as a Meta-style envelope; a Gupshup
+ * "template-event" with { id, status | category } is handled too, since the
+ * docs aren't consistent. Unknown templates are ignored: the next sync adds them.
+ */
+async function handleTemplateEvent(body: GupshupPayload) {
+  for (const entry of body.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field && change.value) await applyTemplateChange(change.field, change.value);
+    }
   }
-
-  const now = new Date();
-  if (res.ok && data.messageId) {
-    await WhatsAppMessage.create({
-      gsId: data.messageId as string,
-      direction: "outbound",
-      status: "enqueued",
-      source: process.env.GUPSHUP_SOURCE_NUMBER!,
-      destination,
-      messageType: "template",
-      templateId,
-      statusHistory: [{ status: "enqueued", at: now }],
-      raw: data,
-    });
-  } else {
-    const errorCode = data.statusCode as string | undefined;
-    const errorReason = (data.details ?? data.message) as string | undefined;
-    await WhatsAppMessage.create({
-      direction: "outbound",
-      status: "failed",
-      source: process.env.GUPSHUP_SOURCE_NUMBER!,
-      destination,
-      messageType: "template",
-      templateId,
-      errorCode,
-      errorReason,
-      statusHistory: [
-        { status: "failed", at: now, code: errorCode, reason: errorReason },
-      ],
-      raw: Object.keys(data).length ? data : text,
-    });
+  if (body.type === "template-event") {
+    const p = (body.payload ?? {}) as Record<string, unknown>;
+    const id = typeof p.id === "string" ? p.id : undefined;
+    const category = p.new_category ?? p.category;
+    if (id && typeof category === "string") {
+      await applyTemplateChange("template_category_update", { gs_template_id: id, new_category: category });
+    }
+    if (id && typeof p.status === "string") {
+      await applyTemplateChange("message_template_status_update", { gs_template_id: id, event: p.status });
+    }
   }
-}
-
-// WhatsApp supports a lighter markdown than the bot emits: single `*` for
-// bold (the bot uses `**`). Normalise so replies render correctly.
-function toWhatsAppMarkdown(text: string): string {
-  return text.replace(/\*\*(.+?)\*\*/g, "*$1*");
-}
-
-type StudioMessage = {
-  m_id: string;
-  content: string;
-  ts: string;
-  type?: string;
-};
-
-// Ask the studio bot for a reply to the user's message and return the joined
-// text. Returns undefined if the bot errors or has nothing to say.
-async function getWhatsAppBotReply(
-  message: string,
-  userId?: string,
-): Promise<string | undefined> {
-  const token = issueChatToken({ userId: userId ?? "" });
-
-  const res = await fetch(WHATSAPP_BOT_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ messages: [{ content: message }] }),
-  });
-
-  if (!res.ok) {
-    console.error(
-      "[whatsapp-webhook] bot reply http error:",
-      res.status,
-      await res.text().catch(() => ""),
-    );
-    return undefined;
-  }
-
-  // Raw fetch returns the body directly; RTK wraps it, hence the extra `.data`
-  // seen in the client. Accept either shape to be safe.
-  const data = (await res.json()) as {
-    messages?: StudioMessage[];
-    data?: { messages?: StudioMessage[] };
-  };
-
-  // The bot streams its answer back as multiple TextMessage chunks.
-  // joinTextMessagesByMid stitches chunks sharing an m_id back together; we
-  // then concatenate the groups so the whole reply becomes a single text.
-  const rawMessages = data?.data?.messages ?? data?.messages ?? [];
-  const textMessages = rawMessages.filter((m) => m?.type === "TextMessage");
-  const content = joinTextMessagesByMid(textMessages);
-  const reply = content
-    .map((m) => m?.content)
-    .filter(Boolean)
-    .join("\n\n")
-    .trim();
-  return reply || undefined;
-}
-
-// Send a free-form text (session) message via Gupshup — used instead of a
-// template so we can deliver the bot's dynamic reply. Only valid inside the
-// 24h customer-care window, which an inbound message always opens.
-async function sendTextMessage(
-  destination: string,
-  text: string,
-): Promise<boolean> {
-  const params = new URLSearchParams({
-    channel: "whatsapp",
-    source: process.env.GUPSHUP_SOURCE_NUMBER!,
-    destination,
-    "src.name": process.env.GUPSHUP_APP_NAME!,
-    message: JSON.stringify({ type: "text", text }),
-  });
-
-  const res = await fetch("https://api.gupshup.io/wa/api/v1/msg", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      apikey: process.env.GUPSHUP_API_KEY!,
-    },
-    body: params.toString(),
-  });
-
-  const respText = await res.text();
-  let data: Record<string, unknown> = {};
-  try {
-    data = JSON.parse(respText);
-  } catch {
-    /* non-JSON response — keep raw text */
-  }
-
-  const now = new Date();
-  if (res.ok && data.messageId) {
-    await WhatsAppMessage.create({
-      gsId: data.messageId as string,
-      direction: "outbound",
-      status: "enqueued",
-      source: process.env.GUPSHUP_SOURCE_NUMBER!,
-      destination,
-      messageType: "text",
-      text,
-      statusHistory: [{ status: "enqueued", at: now }],
-      raw: data,
-    });
-    return true;
-  }
-
-  const errorCode = data.statusCode as string | undefined;
-  const errorReason = (data.details ?? data.message) as string | undefined;
-  await WhatsAppMessage.create({
-    direction: "outbound",
-    status: "failed",
-    source: process.env.GUPSHUP_SOURCE_NUMBER!,
-    destination,
-    messageType: "text",
-    text,
-    errorCode,
-    errorReason,
-    statusHistory: [
-      { status: "failed", at: now, code: errorCode, reason: errorReason },
-    ],
-    raw: Object.keys(data).length ? data : respText,
-  });
-  return false;
 }
 
 async function handleInboundMessage(body: GupshupPayload) {
   const p = body.payload ?? {};
   const externalId = p.id ?? p.gsId;
   const senderPhone = p.sender?.phone ?? p.source;
-  const senderName = p.sender?.name;
-  const inboundText = extractText(p);
+  if (!senderPhone) return;
 
-  await WhatsAppMessage.create({
+  const phone = toWa(senderPhone);
+  const senderName = p.sender?.name;
+  const inner = p.payload;
+  const text = extractText(inner);
+  const media = extractMedia(p.type, inner);
+  const at = toDate(body.timestamp) ?? new Date();
+  const userId = await findUserIdByPhone(phone);
+
+  const doc = {
     externalId,
-    direction: "inbound",
-    status: "received",
+    direction: "inbound" as const,
+    status: "received" as const,
+    phone,
     source: p.destination, // business number (receiver)
     destination: p.destination,
     senderPhone,
     senderName,
     messageType: p.type,
-    text: inboundText,
+    text,
+    media,
+    replyTo: p.context?.gsId ?? p.context?.id,
+    userId,
     providerTimestamp: toDate(body.timestamp),
-    statusHistory: [
-      { status: "received", at: toDate(body.timestamp) ?? new Date() },
-    ],
+    statusHistory: [{ status: "received" as const, at }],
     raw: body,
+  };
+
+  // Gupshup retries deliveries (and we ask it to, by failing, when processing
+  // breaks). Store each message id once; `processedAt` marks it fully handled,
+  // so a retry after a half-finished attempt completes it instead of skipping it.
+  let messageId;
+  if (externalId) {
+    const res = await WhatsAppMessage.findOneAndUpdate(
+      { externalId, direction: "inbound" },
+      { $setOnInsert: doc },
+      { upsert: true, new: true, includeResultMetadata: true },
+    );
+    if (res.value?.processedAt) return;
+    messageId = res.value?._id;
+  } else {
+    messageId = (await WhatsAppMessage.create(doc))._id;
+  }
+
+  await recordInbound({
+    phone,
+    at,
+    preview: text ?? `[${p.type ?? "message"}]`,
+    displayName: senderName,
+    userId,
   });
 
-  // Gupshup delivers the inbound webhook to every configured callback URL
-  // (prod and stage), so guard the reply to a single environment to avoid
-  // responding twice to the same sender.
-  if (senderPhone && process.env.VERCEL_ENV === "production") {
-    try {
-      // Get a contextual reply from the studio bot and send it as free-form
-      // text. Fall back to the generic template if the bot has no answer or
-      // the text send fails, so the user is never left without a response.
-      let replied = false;
-      if (inboundText) {
-        const botReply = await getWhatsAppBotReply(inboundText);
-        if (botReply) {
-          replied = await sendTextMessage(
-            senderPhone,
-            toWhatsAppMarkdown(botReply),
-          );
-        }
-      }
+  const keyword = optKeyword(text);
+  if (keyword) await setOptOut(phone, keyword === "stop");
 
-      if (!replied) {
-        const firstName = senderName?.trim().split(/\s+/)[0] || "there";
-        await sendAutoReplyTemplate(senderPhone, AUTO_REPLY_TEMPLATE_ID, [
-          firstName,
-        ]);
-      }
-    } catch (err) {
-      console.error("[whatsapp-webhook] auto-reply failed:", err);
-    }
+  await WhatsAppMessage.updateOne({ _id: messageId }, { $set: { processedAt: new Date() } });
+
+  if (botEnabled() && !keyword) {
+    await replyWithBot({ phone, text, senderName, userId });
   }
 }
 
 export async function POST(req: NextRequest) {
-  const isAllowed = verifySecret(req);
-  if (!isAllowed) {
+  const auth = verifySecret(req);
+  if (auth === "not_configured") {
+    return NextResponse.json({ message: "Webhook secret not configured" }, { status: 503 });
+  }
+  if (auth === "unauthorized") {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
@@ -386,6 +287,9 @@ export async function POST(req: NextRequest) {
 
   try {
     await dbConnect();
+
+    // Template status / category change; the raw event is still stored below for audit.
+    if (body.type === "template-event" || Array.isArray(body.entry)) await handleTemplateEvent(body);
 
     switch (body.type) {
       case "message-event":
@@ -401,7 +305,7 @@ export async function POST(req: NextRequest) {
         await WhatsAppMessage.create({
           direction: "outbound",
           status: "other",
-          messageType: body.type ?? "unknown",
+          messageType: body.type ?? (Array.isArray(body.entry) ? "template-event" : "unknown"),
           providerTimestamp: toDate(body.timestamp),
           raw: body,
           statusHistory: [
@@ -412,9 +316,11 @@ export async function POST(req: NextRequest) {
     }
   } catch (error) {
     console.error("[whatsapp-webhook] error:", error);
-    // Still 200 so Gupshup doesn't hammer retries on transient DB issues —
-    // surface via logs instead.
-    return NextResponse.json({ ok: false }, { status: 200 });
+    // A user's message or a delivery status we failed to store would be lost
+    // for good on a 200, so ask Gupshup to retry; both handlers are safe to
+    // repeat. Other event types are audit-only, so they're acked anyway.
+    const retry = body.type === "message" || body.type === "message-event" || body.type === "msg-event";
+    return NextResponse.json({ ok: false }, { status: retry ? 500 : 200 });
   }
 
   return NextResponse.json({ ok: true }, { status: 200 });

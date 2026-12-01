@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import dbConnect from "@/lib/utils/dbConnet";
+import { forbidden, requireAdmin } from "@/lib/admin/requireAdmin";
 import WhatsAppMessage from "@/models/WhatsAppMessage";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,8 @@ export const dynamic = "force-dynamic";
  * combined independently.
  */
 export async function GET(req: NextRequest) {
+  if (!(await requireAdmin())) return forbidden();
+
   try {
     await dbConnect();
 

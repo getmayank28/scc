@@ -3,6 +3,7 @@ import { isAdmin } from "@/lib/constants/admin"
 import { getServerSession } from "next-auth";
 import AdminDashboard from "./Dashboard";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 
 export default async function Page() {
   const session = await getServerSession(authOptions);
@@ -11,5 +12,10 @@ export default async function Page() {
   if (!admin) {
     redirect("/")
   }
-  return <AdminDashboard/>
+  // AdminDashboard reads ?tab= with useSearchParams, which needs a Suspense boundary.
+  return (
+    <Suspense>
+      <AdminDashboard />
+    </Suspense>
+  );
 }

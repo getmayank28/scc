@@ -18,6 +18,21 @@ import { CsvButton, Empty, Section, inr, type Col } from "../Affiliate/ReportSec
 import { cn } from "@/lib/utils/index";
 import CampaignUsers from "./Users";
 
+/** Opens this user's WhatsApp conversation in the admin inbox, in a new tab. */
+function WaLink({ phone }: { phone?: string | null }) {
+  if (!phone) return null;
+  return (
+    <a
+      href={`/admin?tab=whatsapp&wa=${encodeURIComponent(phone)}`}
+      target="_blank"
+      rel="noreferrer"
+      className="text-xs text-green-300/80 underline hover:text-green-300"
+    >
+      WhatsApp
+    </a>
+  );
+}
+
 /**
  * Festive campaign admin: health, money, funnel, the voucher queue (issue
  * form, 48h clock), the needs-review lists, and a per-phone claim timeline.
@@ -152,7 +167,7 @@ function QueueTable({ rows }: { rows: AdminClaimRow[] }) {
             <Fragment key={r.id}>
               <tr className="border-t border-white/5 text-white/85">
                 <Td>
-                  {r.phone ?? "—"}
+                  {r.phone ?? "—"} <WaLink phone={r.phone} />
                   <div className="text-xs text-white/45">{r.name}</div>
                 </Td>
                 <Td>
@@ -206,7 +221,9 @@ function ClaimRowsTable({ rows }: { rows: AdminClaimRow[] }) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} className="border-t border-white/5 text-white/85">
-              <Td>{r.phone ?? r.userId}</Td>
+              <Td>
+                {r.phone ?? r.userId} <WaLink phone={r.phone} />
+              </Td>
               <Td>{r.cardName}</Td>
               <Td>{r.status}</Td>
               <Td>{when(r.appliedAt)}</Td>

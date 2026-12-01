@@ -1,55 +1,121 @@
 import type { Types } from "mongoose";
-import WhatsAppMessage, { type IWhatsAppMessage } from "@/models/WhatsAppMessage";
+import WhatsAppMessage, {
+  type IWhatsAppMessage,
+  type WhatsAppCategory,
+  type WhatsAppOrigin,
+} from "@/models/WhatsAppMessage";
+import { toWa } from "./phone";
+import { recordOutbound } from "./conversation";
+import { allowedInThisEnv } from "./policy";
 
 /**
- * The one Gupshup template sender. Every template message goes through here
- * and is logged as a `WhatsAppMessage`, which the Gupshup webhook then moves
- * through sent → delivered → read / failed by `gsId`.
+ * The one Gupshup sender. Every outbound message goes through here and is
+ * logged as a `WhatsAppMessage`, which the Gupshup webhook then moves through
+ * sent → delivered → read / failed by `gsId`.
  *
- * Consent is the caller's job (see lib/campaign/notify.ts): OTPs need none,
- * claim updates need `informationConsent`.
+ * Consent and the 24h window are the caller's job: run `checkSend` from
+ * ./policy before an admin send. OTPs need none; claim updates check
+ * `informationConsent` themselves (lib/campaign/notify.ts).
+ *
+ * Messages from an admin, the bot or the auto-reply also update the
+ * WhatsAppConversation; OTPs and claim updates don't, so logins don't fill the inbox.
  */
 
 const GUPSHUP_TEMPLATE_URL = "https://api.gupshup.io/wa/api/v1/template/msg";
+const GUPSHUP_MESSAGE_URL = "https://api.gupshup.io/wa/api/v1/msg";
 
-export interface SendTemplateArgs {
+const CONVERSATION_ORIGINS = new Set<WhatsAppOrigin>(["admin", "bot", "autoreply"]);
+
+interface CommonArgs {
   /** 10-digit Indian number, or already prefixed with 91. */
   phoneNumber: string;
-  templateId: string;
-  params: string[];
-  /** Readable copy of the rendered message for the admin log. */
-  text?: string;
+  origin: WhatsAppOrigin;
+  /** Admin phone number, for messages an admin sent. */
+  sentBy?: string;
   userId?: string;
   claimId?: Types.ObjectId;
 }
 
-export type SendTemplateResult =
+export interface SendTemplateArgs extends CommonArgs {
+  templateId: string;
+  params: string[];
+  category?: Exclude<WhatsAppCategory, "service">;
+  /** Readable copy of the rendered message for the admin log. */
+  text?: string;
+}
+
+export interface SendTextArgs extends CommonArgs {
+  text: string;
+}
+
+export type SendResult =
   | { ok: true; message: IWhatsAppMessage | null; messageId?: string }
   | { ok: false; message: IWhatsAppMessage | null; error: string };
 
-const toDestination = (phone: string) => {
-  const digits = phone.replace(/\D/g, "");
-  return digits.length === 10 ? `91${digits}` : digits;
+export function sendTemplate(args: SendTemplateArgs): Promise<SendResult> {
+  return send(
+    GUPSHUP_TEMPLATE_URL,
+    { template: JSON.stringify({ id: args.templateId, params: args.params }) },
+    {
+      ...args,
+      messageType: "template",
+      templateId: args.templateId,
+      params: args.params,
+      category: args.category,
+      text: args.text,
+    },
+  );
+}
+
+/** Free text. Only delivered inside the 24h window; outside it Gupshup accepts it and the webhook reports it failed. */
+export function sendText(args: SendTextArgs): Promise<SendResult> {
+  return send(
+    GUPSHUP_MESSAGE_URL,
+    { channel: "whatsapp", message: JSON.stringify({ type: "text", text: args.text }) },
+    { ...args, messageType: "text", category: "service", text: args.text },
+  );
+}
+
+type LogFields = CommonArgs & {
+  messageType: string;
+  templateId?: string;
+  params?: string[];
+  category?: WhatsAppCategory;
+  text?: string;
 };
 
-export async function sendTemplate(args: SendTemplateArgs): Promise<SendTemplateResult> {
-  const destination = toDestination(args.phoneNumber);
+async function send(
+  url: string,
+  payload: Record<string, string>,
+  fields: LogFields,
+): Promise<SendResult> {
+  const destination = toWa(fields.phoneNumber);
   const source = process.env.GUPSHUP_SOURCE_NUMBER!;
   const base = {
     direction: "outbound" as const,
+    phone: destination,
     source,
     destination,
-    messageType: "template",
-    templateId: args.templateId,
-    text: args.text,
-    userId: args.userId,
-    claimId: args.claimId,
+    origin: fields.origin,
+    category: fields.category,
+    sentBy: fields.sentBy,
+    messageType: fields.messageType,
+    templateId: fields.templateId,
+    params: fields.params,
+    text: fields.text,
+    userId: fields.userId,
+    claimId: fields.claimId,
   };
+
+  if (!allowedInThisEnv(destination, fields.origin)) {
+    const error = `Not sent: ${destination} is not in WHATSAPP_TEST_PHONES (non-production)`;
+    return { ok: false, message: null, error };
+  }
 
   let res: Response;
   let body = "";
   try {
-    res = await fetch(GUPSHUP_TEMPLATE_URL, {
+    res = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -59,12 +125,14 @@ export async function sendTemplate(args: SendTemplateArgs): Promise<SendTemplate
         source,
         destination,
         "src.name": process.env.GUPSHUP_APP_NAME!,
-        template: JSON.stringify({ id: args.templateId, params: args.params }),
+        ...payload,
       }).toString(),
     });
     body = await res.text();
   } catch (err) {
-    return { ok: false, message: await logFailure(base, String(err)), error: String(err) };
+    const message = await logFailure(base, String(err));
+    await touchConversation(fields, destination);
+    return { ok: false, message, error: String(err) };
   }
 
   let data: { messageId?: string; status?: string; message?: string; details?: string } = {};
@@ -76,7 +144,9 @@ export async function sendTemplate(args: SendTemplateArgs): Promise<SendTemplate
 
   if (!res.ok) {
     const error = `Gupshup ${res.status}: ${data.details ?? data.message ?? body}`;
-    return { ok: false, message: await logFailure(base, error), error };
+    const message = await logFailure(base, error);
+    await touchConversation(fields, destination);
+    return { ok: false, message, error };
   }
 
   // Without an id the webhook can't update the row, so only log what we can follow.
@@ -90,7 +160,22 @@ export async function sendTemplate(args: SendTemplateArgs): Promise<SendTemplate
       raw: data,
     });
   }
+  await touchConversation(fields, destination);
   return { ok: true, message, messageId: data.messageId };
+}
+
+async function touchConversation(fields: LogFields, destination: string) {
+  if (!CONVERSATION_ORIGINS.has(fields.origin)) return;
+  try {
+    await recordOutbound({
+      phone: destination,
+      at: new Date(),
+      preview: fields.text ?? `[template ${fields.templateId ?? ""}]`.trim(),
+      userId: fields.userId,
+    });
+  } catch (err) {
+    console.error("[whatsapp/send] conversation update failed", err);
+  }
 }
 
 async function logFailure(
