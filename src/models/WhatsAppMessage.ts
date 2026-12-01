@@ -12,7 +12,42 @@ export type WhatsAppStatus =
   | "deleted"
   | "other";
 
+/** What sent an outbound message. Only "admin" / "bot" / "autoreply" show up as conversation activity. */
+export type WhatsAppOrigin =
+  | "otp"
+  | "claim"
+  | "admin"
+  | "bot"
+  | "autoreply"
+  | "campaign";
+
+/** Meta's template categories, plus "service" for free text inside the 24h window. */
+export type WhatsAppCategory =
+  | "marketing"
+  | "utility"
+  | "authentication"
+  | "service";
+
+export interface WhatsAppMedia {
+  type: string; // image, video, audio, file, sticker
+  url?: string; // Gupshup-hosted; expires
+  caption?: string;
+  contentType?: string;
+}
+
 export interface IWhatsAppMessage extends Document {
+  /** The user's side of the chat in WhatsApp form (91XXXXXXXXXX), whichever the direction. */
+  phone?: string;
+  origin?: WhatsAppOrigin;
+  category?: WhatsAppCategory;
+  /** Admin phone number for messages an admin sent by hand. */
+  sentBy?: string;
+  params?: string[];
+  media?: WhatsAppMedia;
+  /** Provider id of the message this one replies to (inbound context). */
+  replyTo?: string;
+  /** Inbound only: set once the webhook finished handling it (conversation, STOP). */
+  processedAt?: Date;
   gsId?: string; // Gupshup message id (outbound)
   externalId?: string; // inbound provider id
   direction: WhatsAppDirection;
@@ -50,8 +85,32 @@ const StatusHistorySchema = new Schema(
   { _id: false },
 );
 
+const MediaSchema = new Schema(
+  {
+    type: { type: String, required: true },
+    url: String,
+    caption: String,
+    contentType: String,
+  },
+  { _id: false },
+);
+
 const WhatsAppMessageSchema: Schema<IWhatsAppMessage> = new Schema(
   {
+    phone: String,
+    origin: {
+      type: String,
+      enum: ["otp", "claim", "admin", "bot", "autoreply", "campaign"],
+    },
+    category: {
+      type: String,
+      enum: ["marketing", "utility", "authentication", "service"],
+    },
+    sentBy: String,
+    params: { type: [String], default: undefined },
+    media: { type: MediaSchema, default: undefined },
+    replyTo: String,
+    processedAt: Date,
     gsId: { type: String, index: true },
     externalId: { type: String, index: true },
     direction: {
@@ -92,6 +151,11 @@ const WhatsAppMessageSchema: Schema<IWhatsAppMessage> = new Schema(
   },
   { timestamps: true },
 );
+
+// A conversation thread, newest first.
+WhatsAppMessageSchema.index({ phone: 1, createdAt: -1 });
+// The marketing-cap count in lib/whatsapp/policy.ts.
+WhatsAppMessageSchema.index({ phone: 1, category: 1, createdAt: -1 });
 
 const WhatsAppMessage =
   (mongoose.models.WhatsAppMessage as mongoose.Model<IWhatsAppMessage>) ||

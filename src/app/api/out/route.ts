@@ -40,7 +40,7 @@ async function cardNameFor(slug: string): Promise<string> {
  */
 
 const TYPES: OutType[] = ["card", "portal", "voucher", "offer"];
-const SURFACES: OutSurface[] = ["advisor", "card-info", "home", "optimizer", "deals", "campaign"];
+const SURFACES: OutSurface[] = ["advisor", "advisor-followup", "card-info", "home", "optimizer", "deals", "campaign"];
 // Ids are only ever DB lookup values, never URLs, so they don't need a strict
 // charset — and real card slugs contain "/", "&", "+" and "–"
 // ("hpcl-coral-visa/mastercard-…"). Rejecting those sent 27 cards' Apply
