@@ -23,12 +23,79 @@ import type { MockMilestone } from "@/lib/logic/advisor/scoring";
 // — see rulesByCategory below — because the active rule set is ~62 MB and no
 // single request needs more than a slice of it.
 //
-// Invalidation: TTL-based (60s). Admin writes update Mongo synchronously; all
-// instances pick up changes on their next post-TTL request. That's acceptable
-// because rule edits are rare and 60s staleness has no user-visible effect.
+// Invalidation: fingerprint-checked. Every TTL_MS (60s) an instance runs one
+// cheap query per collection (count + max updatedAt, ~10ms of client CPU) and
+// compares it with the fingerprint it last loaded under. Only a change triggers
+// a reload — re-downloading and decoding the snapshot plus rules costs ~2s of
+// CPU, and doing that every minute on every warm instance was the bulk of the
+// Vercel "Active CPU" bill even though the data changes a few times a month.
+// Admin writes go through Mongoose (timestamps + rulesVersion bump), so they
+// still show up everywhere within ~60s.
+//
+// Backstop: some scripts write through the raw driver and skip `updatedAt`
+// (the live rules' newest updatedAt predates the Oct migration), so anything
+// older than MAX_AGE_MS is reloaded regardless of the fingerprint. Worst-case
+// staleness for a timestamp-less script write is therefore MAX_AGE_MS.
 
 const TTL_MS = 60_000;
 const STALE_GRACE_MS = 300_000;
+const MAX_AGE_MS = 15 * 60_000;
+
+// ── Change fingerprint ────────────────────────────────────────────────────────
+
+let currentFp: string | null = null; // latest fingerprint observed in Mongo
+let fpCheckedAt = 0;
+let fpInflight: Promise<string> | null = null;
+// Bumped by invalidate(). A load that started before an invalidate doesn't get
+// marked fresh when it lands, so the invalidate isn't swallowed by it.
+let generation = 0;
+
+const COUNT_AND_LATEST = [
+  { $group: { _id: null, n: { $sum: 1 }, u: { $max: "$updatedAt" } } },
+];
+
+async function readFingerprint(): Promise<string> {
+  await dbConnect();
+  const [cards, rules, bestOf, milestones] = await Promise.all([
+    CardAdvisorModel.aggregate([
+      {
+        $group: {
+          _id: null,
+          n: { $sum: 1 },
+          u: { $max: "$updatedAt" },
+          v: { $sum: { $ifNull: ["$rulesVersion", 0] } },
+        },
+      },
+    ]),
+    CardRuleModel.aggregate(COUNT_AND_LATEST),
+    CardBestOfModel.aggregate(COUNT_AND_LATEST),
+    CardMilestoneModel.aggregate(COUNT_AND_LATEST),
+  ]);
+  return JSON.stringify([cards[0], rules[0], bestOf[0], milestones[0]]);
+}
+
+// Re-reads the fingerprint at most once per TTL_MS (or always, with force);
+// concurrent callers share one query.
+async function checkFingerprint(force = false): Promise<string> {
+  if (!force && currentFp && Date.now() - fpCheckedAt < TTL_MS) return currentFp;
+  if (fpInflight) return fpInflight;
+  fpInflight = readFingerprint()
+    .then((fp) => {
+      currentFp = fp;
+      fpCheckedAt = Date.now();
+      return fp;
+    })
+    .finally(() => {
+      fpInflight = null;
+    });
+  return fpInflight;
+}
+
+// Data loaded under `fp` at `loadedAt` is still good iff Mongo hasn't changed
+// since and it isn't past the backstop age.
+function isCurrent(fp: string | null, loadedAt: number): boolean {
+  return fp !== null && fp === currentFp && Date.now() - loadedAt < MAX_AGE_MS;
+}
 
 interface Snapshot {
   cards: MockCard[];
@@ -38,6 +105,7 @@ interface Snapshot {
 
 let snapshot: Snapshot | null = null;
 let fetchedAt = 0;
+let snapshotFp: string | null = null; // fingerprint the snapshot was loaded under
 let inflight: Promise<void> | null = null;
 
 // Rules are cached SEPARATELY from the snapshot, keyed by category, because
@@ -48,6 +116,7 @@ let inflight: Promise<void> | null = null;
 // food request never pulls the 41k offline/online_shopping rules.
 const rulesByCategory = new Map<string, MockRule[]>();
 const rulesFetchedAt = new Map<string, number>();
+const rulesFp = new Map<string, string>(); // fingerprint each category loaded under
 const rulesInflight = new Map<string, Promise<MockRule[]>>();
 
 // The categories each engine can score. Derived from the CATEGORIES.* constants
@@ -104,24 +173,37 @@ export type EngineName = keyof typeof ENGINE_CATEGORIES;
 const RULE_SELECT =
   "ruleKey cardSlug category merchant reward caps shared_cap_group voucher_shared_cap_group fuel_surcharge_applicable max_fuel_transaction_limit redemption_mode voucher_validity_in_months gv_coins_percentage valid_from valid_until is_active";
 
-// Fetch (and memoise) every active rule in one category. Concurrent callers for
-// the same category share a single query rather than each issuing their own.
+function categoryIsCurrent(category: string): boolean {
+  return (
+    rulesByCategory.has(category) &&
+    isCurrent(rulesFp.get(category) ?? null, rulesFetchedAt.get(category) ?? 0)
+  );
+}
+
+// Fetch (and memoise) every active rule in one category. Callers must have run
+// checkFingerprint() first so `currentFp` is fresh. Concurrent callers for the
+// same category share a single query.
 async function loadCategory(category: string): Promise<MockRule[]> {
   const cached = rulesByCategory.get(category);
-  const age = Date.now() - (rulesFetchedAt.get(category) ?? 0);
-  if (cached && age < TTL_MS) return cached;
+  if (cached && categoryIsCurrent(category)) return cached;
 
   const existing = rulesInflight.get(category);
   if (existing) return existing;
 
   const p = (async () => {
+    // Record the fingerprint BEFORE reading, so a write landing mid-read makes
+    // the next check see a mismatch and reload, rather than masking it.
+    const fp = currentFp;
+    const gen = generation;
     await dbConnect();
     const docs = await CardRuleModel.find({ category, is_active: true })
       .select(RULE_SELECT)
       .lean<LeanRule[]>();
     const mapped = docs.map(toMockRule);
     rulesByCategory.set(category, mapped);
-    rulesFetchedAt.set(category, Date.now());
+    rulesFetchedAt.set(category, gen === generation ? Date.now() : 0);
+    if (fp) rulesFp.set(category, fp);
+    else rulesFp.delete(category);
     return mapped;
   })().finally(() => {
     rulesInflight.delete(category);
@@ -191,7 +273,10 @@ function toMockRule(doc: LeanRule): MockRule {
 }
 
 async function hydrate(): Promise<void> {
-  await dbConnect();
+  // Fingerprint first (see loadCategory): a write during the read below then
+  // shows up as a mismatch on the next check instead of being masked.
+  const gen = generation;
+  const fp = await checkFingerprint(true);
 
   const [cardDocs, bestOfDocs, milestoneDocs] = await Promise.all([
     CardAdvisorModel.find({ is_active: true })
@@ -259,40 +344,53 @@ async function hydrate(): Promise<void> {
   }
 
   snapshot = { cards, bestOf, milestonesBySlug };
-  fetchedAt = Date.now();
+  fetchedAt = gen === generation ? Date.now() : 0;
+  snapshotFp = fp;
 }
 
-async function refreshInBackground(): Promise<void> {
-  try {
-    if (inflight) return inflight;
+function hydrateOnce(): Promise<void> {
+  if (!inflight) {
     inflight = hydrate().finally(() => {
       inflight = null;
     });
-    await inflight;
-  } catch (err) {
-    console.error("[AdvisorCache] background refresh failed:", err);
   }
+  return inflight;
+}
+
+// Cheap fingerprint check; full hydrate only if Mongo changed or the snapshot
+// hit the backstop age.
+async function refreshIfChanged(): Promise<void> {
+  await checkFingerprint();
+  if (!isCurrent(snapshotFp, fetchedAt)) await hydrateOnce();
 }
 
 export const AdvisorCache = {
-  // Awaits hydrate on cold cache or when data is older than STALE_GRACE_MS.
-  // For ages between TTL_MS and STALE_GRACE_MS, returns immediately while
-  // triggering a background refresh (stale-while-revalidate).
+  // Cold cache: awaits a full hydrate. Warm cache: at most once per TTL_MS runs
+  // the fingerprint check — in the background (stale-while-revalidate), or
+  // awaited if the instance sat idle past STALE_GRACE_MS. A failed check or
+  // reload on a warm cache keeps serving the existing snapshot.
   async ensureFresh(): Promise<void> {
-    const age = Date.now() - fetchedAt;
-    if (snapshot && age < TTL_MS) return;
-
-    if (!snapshot || age > STALE_GRACE_MS) {
-      if (!inflight) {
-        inflight = hydrate().finally(() => {
-          inflight = null;
-        });
-      }
-      await inflight;
+    if (!snapshot) {
+      await hydrateOnce();
       return;
     }
 
-    void refreshInBackground();
+    if (Date.now() - fpCheckedAt < TTL_MS && isCurrent(snapshotFp, fetchedAt)) {
+      return;
+    }
+
+    if (Date.now() - fpCheckedAt > STALE_GRACE_MS) {
+      try {
+        await refreshIfChanged();
+      } catch (err) {
+        console.error("[AdvisorCache] refresh failed, serving stale:", err);
+      }
+      return;
+    }
+
+    void refreshIfChanged().catch((err) => {
+      console.error("[AdvisorCache] background refresh failed:", err);
+    });
   },
 
   cards(): MockCard[] {
@@ -304,6 +402,7 @@ export const AdvisorCache = {
   // entire 62 MB catalogue from the snapshot.
   async rulesForCategories(categories: readonly string[]): Promise<MockRule[]> {
     const unique = [...new Set(categories)];
+    await checkFingerprint();
     const groups = await Promise.all(unique.map(loadCategory));
     return groups.flat();
   },
@@ -390,8 +489,9 @@ export const AdvisorCache = {
     if (cardSlugs.length === 0) return [];
     // Reuse the category cache when it is already warm; otherwise query just
     // these cards rather than warming the whole category for a few slugs.
+    await checkFingerprint();
     const cached = rulesByCategory.get(category);
-    if (cached && Date.now() - (rulesFetchedAt.get(category) ?? 0) < TTL_MS) {
+    if (cached && categoryIsCurrent(category)) {
       const wanted = new Set(cardSlugs);
       return cached.filter((r) => wanted.has(r.cardId));
     }
@@ -433,8 +533,12 @@ export const AdvisorCache = {
   },
 
   // Force invalidate (e.g. immediately after an admin write in the same
-  // process). Other instances will pick up changes on their next TTL refresh.
+  // process): this instance reloads snapshot and rules on next use. Other
+  // instances see the write via the fingerprint within TTL_MS.
   invalidate(): void {
+    generation++;
     fetchedAt = 0;
+    fpCheckedAt = 0;
+    rulesFetchedAt.clear();
   },
 };
