@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/select";
 
 import { useCreateGiftorMutation, useGetBanksQuery } from "@/store/admin";
-import { generateSlug } from "../Partners/AddPartner";
+import { generateSlug } from "../slug";
 
 export interface BankProps {
   _id: string;

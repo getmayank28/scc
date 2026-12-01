@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-import { generateSlug } from "../Partners/AddPartner";
+import { generateSlug } from "../slug";
 import { useCreatePortalMutation } from "@/store/admin";
 
 const portalTypes = [
