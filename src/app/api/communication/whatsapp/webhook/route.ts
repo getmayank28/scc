@@ -13,6 +13,7 @@ import {
   setOptOut,
 } from "@/lib/whatsapp/conversation";
 import { botEnabled, replyWithBot } from "@/lib/whatsapp/bot";
+import { applyTemplateChange } from "@/lib/whatsapp/templates";
 import { isSafeMediaUrl } from "@/types/whatsappInbox";
 
 // Gupshup webhook receiver.
@@ -109,6 +110,9 @@ function verifySecret(req: NextRequest): "ok" | "unauthorized" | "not_configured
 }
 
 type GupshupPayload = {
+  // Meta-style envelope Gupshup uses for template status / category events.
+  object?: string;
+  entry?: { changes?: { field?: string; value?: Record<string, unknown> }[] }[];
   app?: string;
   timestamp?: number | string;
   version?: number;
@@ -171,6 +175,31 @@ async function handleMessageEvent(body: GupshupPayload) {
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
+}
+
+/**
+ * Template status / category changes (Meta can re-categorise or pause a
+ * template after approval). Documented as a Meta-style envelope; a Gupshup
+ * "template-event" with { id, status | category } is handled too, since the
+ * docs aren't consistent. Unknown templates are ignored: the next sync adds them.
+ */
+async function handleTemplateEvent(body: GupshupPayload) {
+  for (const entry of body.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      if (change.field && change.value) await applyTemplateChange(change.field, change.value);
+    }
+  }
+  if (body.type === "template-event") {
+    const p = (body.payload ?? {}) as Record<string, unknown>;
+    const id = typeof p.id === "string" ? p.id : undefined;
+    const category = p.new_category ?? p.category;
+    if (id && typeof category === "string") {
+      await applyTemplateChange("template_category_update", { gs_template_id: id, new_category: category });
+    }
+    if (id && typeof p.status === "string") {
+      await applyTemplateChange("message_template_status_update", { gs_template_id: id, event: p.status });
+    }
+  }
 }
 
 async function handleInboundMessage(body: GupshupPayload) {
@@ -259,6 +288,9 @@ export async function POST(req: NextRequest) {
   try {
     await dbConnect();
 
+    // Template status / category change; the raw event is still stored below for audit.
+    if (body.type === "template-event" || Array.isArray(body.entry)) await handleTemplateEvent(body);
+
     switch (body.type) {
       case "message-event":
       case "msg-event":
@@ -273,7 +305,7 @@ export async function POST(req: NextRequest) {
         await WhatsAppMessage.create({
           direction: "outbound",
           status: "other",
-          messageType: body.type ?? "unknown",
+          messageType: body.type ?? (Array.isArray(body.entry) ? "template-event" : "unknown"),
           providerTimestamp: toDate(body.timestamp),
           raw: body,
           statusHistory: [

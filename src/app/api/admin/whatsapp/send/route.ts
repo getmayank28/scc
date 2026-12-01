@@ -5,7 +5,7 @@ import { checkSend, type TemplateCategory } from "@/lib/whatsapp/policy";
 import { sendTemplate, sendText, type SendResult } from "@/lib/whatsapp/send";
 import { findUserIdByPhone } from "@/lib/whatsapp/conversation";
 import { parsePhoneParam } from "@/lib/whatsapp/inbox";
-import { sendable } from "@/lib/whatsapp/templates";
+import { ensureFreshTemplates, sendable } from "@/lib/whatsapp/templates";
 import WhatsAppConversation from "@/models/WhatsAppConversation";
 import WhatsAppTemplate, { type IWhatsAppTemplate } from "@/models/WhatsAppTemplate";
 import { renderTemplate } from "@/types/whatsappInbox";
@@ -68,10 +68,18 @@ export async function POST(req: Request) {
       if (!policy.ok) return refuse(policy.reason, policy.message);
       result = await sendText({ ...common, text: input.text });
     } else {
+      // Meta can re-categorise or pause a template after approval: never send on a day-old copy.
+      const fresh = await ensureFreshTemplates();
+      if (!fresh.ok) return refuse("templates_stale", fresh.message, 503);
       const t = await WhatsAppTemplate.findOne({ templateId: input.templateId }).lean<IWhatsAppTemplate | null>();
       if (!t) return refuse("unknown_template", "No such template. Sync templates and try again.", 404);
       if (!sendable(t)) {
-        return refuse("template_not_sendable", `${t.elementName} can't be sent (${t.status.toLowerCase()}, ${t.category}).`);
+        return refuse(
+          "template_not_sendable",
+          t.unsupportedReason
+            ? `${t.elementName} can't be sent yet (${t.unsupportedReason}).`
+            : `${t.elementName} can't be sent (${t.status.toLowerCase()}, ${t.category}).`,
+        );
       }
       if (input.params.length !== t.paramCount || input.params.some((p) => !p)) {
         return refuse("missing_params", `Fill in all ${t.paramCount} variables.`);

@@ -10,7 +10,10 @@ import { cn } from "@/lib/utils/index";
 import { clockTime, errorMessage } from "./inbox/format";
 
 export const isSendable = (t: InboxTemplate) =>
-  t.status === "APPROVED" && t.inGupshup && (t.category === "marketing" || t.category === "utility");
+  t.status === "APPROVED" &&
+  t.inGupshup &&
+  !t.unsupportedReason &&
+  (t.category === "marketing" || t.category === "utility");
 
 /** Body text with each {{n}} highlighted. */
 export function TemplateBody({ body, values }: { body: string; values?: (string | null)[] }) {
@@ -52,9 +55,13 @@ function TemplateRow({ t }: { t: InboxTemplate }) {
     ? "Deleted in Gupshup"
     : t.status !== "APPROVED"
       ? `Not approved (${t.status.toLowerCase()})`
-      : !sendable
-        ? "OTP templates aren't sent by hand"
-        : null;
+      : t.unsupportedReason
+        ? `Can't be sent yet: ${t.unsupportedReason}`
+        : !sendable
+          ? t.category === "authentication"
+            ? "OTP templates aren't sent by hand"
+            : `Unknown category (${t.category || "none"})`
+          : null;
 
   return (
     <div className={cn("flex flex-col gap-3 rounded-lg border border-brown-border bg-brown-sidebar p-4", !sendable && "opacity-60")}>

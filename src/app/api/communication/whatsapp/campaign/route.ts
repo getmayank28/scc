@@ -7,7 +7,7 @@ import WhatsAppTemplate, { type IWhatsAppTemplate } from "@/models/WhatsAppTempl
 import { toWa } from "@/lib/whatsapp/phone";
 import { checkSend, type TemplateCategory } from "@/lib/whatsapp/policy";
 import { sendTemplate } from "@/lib/whatsapp/send";
-import { sendable } from "@/lib/whatsapp/templates";
+import { ensureFreshTemplates, sendable } from "@/lib/whatsapp/templates";
 import { renderTemplate } from "@/types/whatsappInbox";
 
 /**
@@ -66,6 +66,9 @@ export async function POST(req: NextRequest) {
 
     await dbConnect();
 
+    const fresh = await ensureFreshTemplates();
+    if (!fresh.ok) return NextResponse.json({ message: fresh.message }, { status: 503 });
+
     // Every batch's template must be synced, sendable and take exactly one param (the first name).
     const templates = new Map<string, IWhatsAppTemplate>();
     for (const b of batches) {
@@ -78,7 +81,11 @@ export async function POST(req: NextRequest) {
       }
       if (!sendable(t)) {
         return NextResponse.json(
-          { message: `${t.elementName} can't be sent (${t.status.toLowerCase()}, ${t.category}).` },
+          {
+            message: t.unsupportedReason
+              ? `${t.elementName} can't be sent yet (${t.unsupportedReason}).`
+              : `${t.elementName} can't be sent (${t.status.toLowerCase()}, ${t.category}).`,
+          },
           { status: 400 },
         );
       }

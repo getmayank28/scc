@@ -80,6 +80,8 @@ export interface InboxTemplate {
   paramCount: number;
   variables: string[]; // per {{n}}: a TemplateVariableKey or ""
   inGupshup: boolean;
+  /** Why this template can't be sent from the admin yet, if it can't. */
+  unsupportedReason: string | null;
   syncedAt: string;
 }
 

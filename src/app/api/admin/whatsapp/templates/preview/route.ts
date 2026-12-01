@@ -5,6 +5,7 @@ import WhatsAppTemplate, { type IWhatsAppTemplate } from "@/models/WhatsAppTempl
 import { parsePhoneParam } from "@/lib/whatsapp/inbox";
 import { checkSend, type TemplateCategory } from "@/lib/whatsapp/policy";
 import { fillParams, resolveVariables } from "@/lib/whatsapp/variables";
+import { ensureFreshTemplates } from "@/lib/whatsapp/templates";
 import type { TemplatePreview } from "@/types/whatsappInbox";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,8 @@ export async function POST(req: Request) {
 
   try {
     await dbConnect();
+    const fresh = await ensureFreshTemplates();
+    if (!fresh.ok) return Response.json({ message: fresh.message }, { status: 503 });
     const t = await WhatsAppTemplate.findOne({ templateId: parsed.data.templateId })
       .lean<Pick<IWhatsAppTemplate, "variables" | "paramCount" | "category"> | null>();
     if (!t) return Response.json({ message: "No such template" }, { status: 404 });

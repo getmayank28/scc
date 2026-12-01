@@ -21,7 +21,15 @@ export interface IWhatsAppTemplate extends Document {
   variables: string[];
   /** False once a sync no longer finds it in Gupshup. */
   inGupshup: boolean;
+  /**
+   * Set when the template uses something the sender can't fill yet (media
+   * header, header/button variables, carousel…). Such templates can't be sent.
+   */
+  unsupportedReason?: string;
+  /** Last full sync from Gupshup. Drives the 24h auto-refresh before sends. */
   syncedAt: Date;
+  /** Last status/category change pushed by Gupshup's template webhook. */
+  updatedFromWebhookAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -38,7 +46,9 @@ const WhatsAppTemplateSchema = new Schema<IWhatsAppTemplate>(
     paramCount: { type: Number, default: 0 },
     variables: { type: [String], default: [] },
     inGupshup: { type: Boolean, default: true },
+    unsupportedReason: String,
     syncedAt: { type: Date, required: true },
+    updatedFromWebhookAt: Date,
   },
   { timestamps: true },
 );
