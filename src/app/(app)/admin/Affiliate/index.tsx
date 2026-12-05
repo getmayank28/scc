@@ -72,6 +72,7 @@ const SYNC_LABELS: Record<string, string> = {
   "cuelinks-webhook-campaigns": "Campaign webhook",
   "cuelinks-offers": "Offers refresh",
   "link-health": "Link health check",
+  "cashkaro-catalogue": "CashKaro catalogue",
 };
 
 const inr = (n: number | null | undefined) =>

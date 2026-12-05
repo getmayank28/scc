@@ -1,0 +1,163 @@
+/**
+ * Server-side client for the CashKaro (Great.Cards / BankKaro) partner API.
+ * We only use the card catalogue: each card's tracking link (`network_url`)
+ * and whether CashKaro currently pays for it. Their ranking, calculator and
+ * eligibility endpoints are deliberately unused — rankings stay ours.
+ *
+ * Not `server-only`, so `scripts/*.ts` can import it under tsx; the key and
+ * secret are non-public env vars, so a client bundle never sees them. The
+ * token is server-to-server only (CashKaro: never call /token from a browser).
+ *
+ * Env: CASHKARO_API_KEY, CASHKARO_PARTNER_SECRET, and optionally
+ * CASHKARO_BASE_URL (defaults to production).
+ */
+
+const DEFAULT_BASE_URL = "https://platform.bankkaro.com/partner";
+// Their UAT can take up to 30s per call; production answers in about a second.
+const TIMEOUT_MS = 30_000;
+// Tokens last an hour; refresh a little early.
+const TOKEN_TTL_MS = 50 * 60 * 1000;
+
+/** One catalogue card, reduced to what the sync stores. */
+export interface CatalogueCard {
+  partnerCardId: string;
+  name: string;
+  bankId: number | null;
+  bankName: string | null;
+  linkTemplate: string;
+  campaignId: number | null;
+  active: boolean;
+  commissionable: boolean;
+  /** Small subset of their record, for debugging and payout comparisons. */
+  raw: Record<string, unknown>;
+}
+
+interface Envelope<T> {
+  status?: string;
+  message?: string;
+  data?: T;
+}
+
+interface ApiCard {
+  id?: number;
+  card_alias?: string | null;
+  name?: string | null;
+  bank_id?: number | null;
+  status?: boolean;
+  commissionable?: boolean;
+  network_url?: string | null;
+  [key: string]: unknown;
+}
+
+interface ApiBank {
+  id: number;
+  name: string;
+}
+
+// Fields copied into `raw`. Not their content (FAQs, images, SEO copy), which
+// we never use and which makes the full record ~12 KB per card.
+const RAW_FIELDS = [
+  "id",
+  "card_alias",
+  "name",
+  "bank_id",
+  "status",
+  "commissionable",
+  "partner_status",
+  "sourceable",
+  "network_url",
+  "affise_campaign_id",
+  "commission",
+  "commission_type",
+  "card_type",
+  "employment_type",
+  "updatedAt",
+] as const;
+
+export class CashKaroError extends Error {}
+
+function config() {
+  const apiKey = process.env.CASHKARO_API_KEY;
+  const secret = process.env.CASHKARO_PARTNER_SECRET;
+  if (!apiKey || !secret) {
+    throw new CashKaroError("CASHKARO_API_KEY and CASHKARO_PARTNER_SECRET must be set");
+  }
+  const baseUrl = (process.env.CASHKARO_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  return { apiKey, secret, baseUrl };
+}
+
+async function call<T>(path: string, init: RequestInit): Promise<T> {
+  const { baseUrl } = config();
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      cache: "no-store",
+    });
+  } catch (err) {
+    throw new CashKaroError(`${path}: request failed (${String(err)})`);
+  }
+  const body = (await res.json().catch(() => null)) as Envelope<T> | null;
+  if (!res.ok || !body || body.status !== "success" || body.data === undefined) {
+    throw new CashKaroError(
+      `${path}: HTTP ${res.status}${body?.message ? ` — ${body.message}` : ""}`,
+    );
+  }
+  return body.data;
+}
+
+let cachedToken: { value: string; expiresAt: number } | null = null;
+
+async function token(): Promise<string> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
+  const { apiKey, secret } = config();
+  const data = await call<{ jwttoken?: string }>("/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "partner-token": secret },
+    body: JSON.stringify({ "x-api-key": apiKey }),
+  });
+  if (!data.jwttoken) throw new CashKaroError("/token: no jwttoken in response");
+  cachedToken = { value: data.jwttoken, expiresAt: Date.now() + TOKEN_TTL_MS };
+  return data.jwttoken;
+}
+
+async function authed<T>(path: string): Promise<T> {
+  return call<T>(path, { method: "GET", headers: { "partner-token": await token() } });
+}
+
+/** `campaign_id=299` from a tracking link; null when missing or literally "null". */
+export function campaignIdOf(link: string): number | null {
+  const m = /[?&]campaign_id=(\d+)/.exec(link);
+  return m ? Number(m[1]) : null;
+}
+
+/** Every card in CashKaro's catalogue with its bank name. Throws on any API failure. */
+export async function fetchCatalogue(): Promise<CatalogueCard[]> {
+  const [cards, bundle] = await Promise.all([
+    authed<ApiCard[]>("/cardgenius/cards"),
+    authed<{ bank_data?: ApiBank[] }>("/cardgenius/init-bundle"),
+  ]);
+  if (!Array.isArray(cards)) throw new CashKaroError("/cardgenius/cards: data is not a list");
+  const banks = new Map((bundle.bank_data ?? []).map((b) => [b.id, b.name.trim()]));
+
+  const out: CatalogueCard[] = [];
+  for (const c of cards) {
+    const alias = c.card_alias?.trim();
+    // Their links ship with a trailing space.
+    const link = c.network_url?.trim();
+    if (!alias || !link) continue;
+    out.push({
+      partnerCardId: alias,
+      name: c.name?.trim() || alias,
+      bankId: c.bank_id ?? null,
+      bankName: c.bank_id != null ? (banks.get(c.bank_id) ?? null) : null,
+      linkTemplate: link,
+      campaignId: campaignIdOf(link),
+      active: c.status === true,
+      commissionable: c.commissionable === true,
+      raw: Object.fromEntries(RAW_FIELDS.filter((f) => f in c).map((f) => [f, c[f]])),
+    });
+  }
+  return out;
+}

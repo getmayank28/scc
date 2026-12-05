@@ -13,6 +13,7 @@ export type OutboundStep =
   | "cuelinks" // converted through Cuelinks and affiliated
   | "cuelinks_static" // pre-made Cuelinks link, redirected as-is
   | "gromo" // GroMo link, redirected as-is
+  | "cashkaro" // CashKaro tracking link (PartnerCard), our ids in p2/p3
   | "partner" // another affiliate network's link, redirected as-is
   | "direct" // raw destination, nothing affiliated
   | "bank_site" // card fell back to its bank's website
@@ -53,6 +54,7 @@ const OutboundClickSchema = new Schema<OutboundClickProps>(
         "cuelinks",
         "cuelinks_static",
         "gromo",
+        "cashkaro",
         "partner",
         "direct",
         "bank_site",

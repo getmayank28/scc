@@ -5,10 +5,12 @@ import { syncTransactions } from "@/lib/cuelinks/sync";
 import { refreshOffers } from "@/lib/cuelinks/offers";
 import { runHealthCheck } from "@/lib/affiliate/health";
 import { runCampaignJobs } from "@/lib/campaign/jobs";
+import { syncCatalogue } from "@/lib/cashkaro/sync";
 
 /**
- * Daily Cuelinks jobs, run by Vercel Cron (see vercel.json): the transaction
- * sync, the live-offers refresh, campaign-claim upkeep (reconcile, voucher
+ * Daily affiliate jobs, run by Vercel Cron (see vercel.json): the Cuelinks
+ * transaction sync, the live-offers refresh, the CashKaro card catalogue,
+ * campaign-claim upkeep (reconcile, voucher
  * reminders, WhatsApp retries), then the link-health check with whatever time
  * is left. One cron entry for all of them because the Hobby plan limits how many
  * cron jobs a project can have. They're independent — one failing doesn't skip
@@ -55,6 +57,20 @@ export async function GET(req: NextRequest) {
     await touchSyncState(SYNC_KEYS.offers, { lastResult: { ok: false, error: String(err) } });
   }
 
+  let cashkaro: unknown = null;
+  try {
+    cashkaro = await syncCatalogue();
+    await touchSyncState(SYNC_KEYS.cashkaroCatalogue, {
+      lastResult: { ...(cashkaro as object), ok: true },
+    });
+  } catch (err) {
+    ok = false;
+    console.error("[cron/cuelinks-sync] cashkaro catalogue failed", err);
+    await touchSyncState(SYNC_KEYS.cashkaroCatalogue, {
+      lastResult: { ok: false, error: String(err) },
+    });
+  }
+
   let campaign: unknown = null;
   try {
     campaign = await runCampaignJobs({ deadline: startedAt + CAMPAIGN_DEADLINE_MS });
@@ -75,5 +91,8 @@ export async function GET(req: NextRequest) {
     await touchSyncState(SYNC_KEYS.linkHealth, { lastResult: { ok: false, error: String(err) } });
   }
 
-  return NextResponse.json({ ok, transactions, offers, campaign, health }, { status: ok ? 200 : 500 });
+  return NextResponse.json(
+    { ok, transactions, offers, cashkaro, campaign, health },
+    { status: ok ? 200 : 500 },
+  );
 }
