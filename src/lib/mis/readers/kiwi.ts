@@ -93,6 +93,10 @@ export const kiwiReader: MisReader = {
 
     const rejectReason = outcome === "rejected" ? cell(row, "reject_reason") : null;
     const stateTime = cell(row, "current_state_time");
+    const lastStatusAt = stateTime ? parseDmy(stateTime) : null;
+    if (lastStatusAt === undefined) {
+      return { error: `current_state_time isn't a DD-MM-YYYY date or time: "${stateTime}"` };
+    }
 
     return {
       externalId,
@@ -108,7 +112,7 @@ export const kiwiReader: MisReader = {
       partnerState: state,
       rejectReason,
       rejectCategory: rejectReason ? (REJECT_CATEGORY[rejectReason] ?? "other") : null,
-      lastStatusAt: stateTime ? (parseDmy(stateTime) ?? null) : null,
+      lastStatusAt,
       unknownState: !!state && !KNOWN_STATES.has(state),
       raw: Object.fromEntries(
         Object.entries(row).filter(([k]) => k !== "" && !PERSONAL.has(k)),

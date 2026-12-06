@@ -142,6 +142,13 @@ const PartnerCardSchema = new Schema<PartnerCardProps>(
 PartnerCardSchema.index({ partner: 1, partnerCardId: 1 }, { unique: true });
 // `/api/out` looks up the routable row for a card.
 PartnerCardSchema.index({ cardSlug: 1, enabled: 1 });
+// At most one enabled entry per card of ours (CashKaro's catalogue has
+// duplicates). Enforced here so two admins switching on two duplicates at
+// once can't both win.
+PartnerCardSchema.index(
+  { partner: 1, cardSlug: 1 },
+  { unique: true, partialFilterExpression: { enabled: true } },
+);
 
 export default mongoose.models.PartnerCard ||
   mongoose.model<PartnerCardProps>("PartnerCard", PartnerCardSchema);

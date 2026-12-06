@@ -85,6 +85,9 @@ export async function POST(req: Request) {
     return ApiResponse.success(summary.status, 200, summary);
   } catch (err) {
     console.error("[/api/admin/affiliate/cashkaro/reports] import failed", err);
-    return ApiResponse.error("Import failed; nothing was recorded for this file", 500);
+    return ApiResponse.error(
+      "Import didn't finish; some applications may already be updated. Upload the same file again to complete it.",
+      500,
+    );
   }
 }

@@ -35,7 +35,7 @@ export interface CatalogueSyncResult {
 
 type Existing = Pick<
   PartnerCardProps,
-  "partnerCardId" | "name" | "match" | "cardSlug" | "enabled" | "partnerActive"
+  "partnerCardId" | "name" | "match" | "cardSlug" | "enabled" | "partnerActive" | "commissionable"
 >;
 
 /** Our live card list in the shape the matcher wants. */
@@ -73,15 +73,24 @@ export async function syncCatalogue(
     load(),
     PartnerCard.find(
       { partner: PARTNER },
-      "partnerCardId name match cardSlug enabled partnerActive",
+      "partnerCardId name match cardSlug enabled partnerActive commissionable",
     ).lean<Existing[]>(),
     loadOurCards(),
   ]);
 
+  // Two ways a broken response looks: cards missing, or cards all present but
+  // suddenly inactive/unpaid. Either would switch off every enabled card.
   const activeBefore = existing.filter((e) => e.partnerActive).length;
+  const payingBefore = existing.filter((e) => e.partnerActive && e.commissionable).length;
+  const payingNow = feed.filter((c) => c.active && c.commissionable).length;
   if (feed.length < activeBefore * MIN_FEED_SHARE) {
     throw new Error(
       `CashKaro returned ${feed.length} cards but ${activeBefore} were active last sync; not syncing a partial catalogue`,
+    );
+  }
+  if (payingNow < payingBefore * MIN_FEED_SHARE) {
+    throw new Error(
+      `CashKaro marks only ${payingNow} cards active and paying, down from ${payingBefore}; not syncing what looks like a broken response`,
     );
   }
 

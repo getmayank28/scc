@@ -119,7 +119,13 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
       await d.save();
       result.done.push(id);
     } catch (err) {
-      result.skipped.push({ id, reason: err instanceof Error ? err.message : String(err) });
+      const reason =
+        (err as { code?: number }).code === 11000
+          ? "Another CashKaro entry is already on for this card"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      result.skipped.push({ id, reason });
     }
   }
   return result;

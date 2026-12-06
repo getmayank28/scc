@@ -44,17 +44,22 @@ export function channelFor(type: OutType): number | undefined {
  */
 async function resolveCashKaro(slug: string, click?: ClickIds): Promise<Resolution | null> {
   let card: RoutableCard | null = null;
+  let redirectUrl: string;
   try {
     card = await routableCashKaroCard(slug);
+    if (!card) return null;
+    // Built even without a click (health checks, scripts), so a malformed
+    // link is caught here too; there the template is reported, never followed.
+    const filled = buildTrackingUrl(card.linkTemplate, click ?? { clickId: "", userId: "" });
+    redirectUrl = click ? filled : card.linkTemplate;
   } catch (err) {
-    console.error("[resolveCard] CashKaro lookup failed; using Cuelinks", { slug, err });
+    console.error("[resolveCard] CashKaro lookup or link failed; using Cuelinks", { slug, err });
+    return null;
   }
-  if (!card) return null;
   return {
     step: "cashkaro",
     destination: card.linkTemplate,
-    // Without a click (health checks, scripts) the link is reported, never followed.
-    redirectUrl: click ? buildTrackingUrl(card.linkTemplate, click) : card.linkTemplate,
+    redirectUrl,
     affiliated: true,
     campaignId: null,
     partner: { partnerCardId: card.partnerCardId, campaignId: card.campaignId },

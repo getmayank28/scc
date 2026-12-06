@@ -107,7 +107,7 @@ export default function CashKaroReports() {
         <input
           id="cashkaro-mis-file"
           type="file"
-          accept=".csv,.xlsx,.xls"
+          accept=".csv"
           aria-label="CashKaro report file"
           onChange={(e) => {
             setFile(e.target.files?.[0] ?? null);

@@ -74,7 +74,20 @@ const RAW_FIELDS = [
   "updatedAt",
 ] as const;
 
-export class CashKaroError extends Error {}
+export class CashKaroError extends Error {
+  constructor(
+    message: string,
+    /** HTTP status when CashKaro answered; undefined for network/timeout failures. */
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** False where the CashKaro env vars aren't set (e.g. before keys are provisioned). */
+export function isCashKaroConfigured(): boolean {
+  return !!process.env.CASHKARO_API_KEY && !!process.env.CASHKARO_PARTNER_SECRET;
+}
 
 function config() {
   const apiKey = process.env.CASHKARO_API_KEY;
@@ -86,13 +99,18 @@ function config() {
   return { apiKey, secret, baseUrl };
 }
 
-async function call<T>(path: string, init: RequestInit): Promise<T> {
+/** Absolute time (ms) the caller must be done by; each request's timeout shrinks to fit. */
+type Deadline = number | undefined;
+
+async function call<T>(path: string, init: RequestInit, deadline: Deadline): Promise<T> {
   const { baseUrl } = config();
+  const timeout = deadline ? Math.min(TIMEOUT_MS, deadline - Date.now()) : TIMEOUT_MS;
+  if (timeout < 1000) throw new CashKaroError(`${path}: out of time before calling CashKaro`);
   let res: Response;
   try {
     res = await fetch(`${baseUrl}${path}`, {
       ...init,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
       cache: "no-store",
     });
   } catch (err) {
@@ -102,28 +120,54 @@ async function call<T>(path: string, init: RequestInit): Promise<T> {
   if (!res.ok || !body || body.status !== "success" || body.data === undefined) {
     throw new CashKaroError(
       `${path}: HTTP ${res.status}${body?.message ? ` — ${body.message}` : ""}`,
+      res.status,
     );
   }
   return body.data;
 }
 
 let cachedToken: { value: string; expiresAt: number } | null = null;
+// Shared so parallel calls on a cold cache ask for one token, not one each.
+let tokenInFlight: Promise<string> | null = null;
 
-async function token(): Promise<string> {
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
-  const { apiKey, secret } = config();
-  const data = await call<{ jwttoken?: string }>("/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "partner-token": secret },
-    body: JSON.stringify({ "x-api-key": apiKey }),
-  });
-  if (!data.jwttoken) throw new CashKaroError("/token: no jwttoken in response");
-  cachedToken = { value: data.jwttoken, expiresAt: Date.now() + TOKEN_TTL_MS };
-  return data.jwttoken;
+function token(deadline: Deadline): Promise<string> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) return Promise.resolve(cachedToken.value);
+  tokenInFlight ??= (async () => {
+    try {
+      const { apiKey, secret } = config();
+      const data = await call<{ jwttoken?: string }>(
+        "/token",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "partner-token": secret },
+          body: JSON.stringify({ "x-api-key": apiKey }),
+        },
+        deadline,
+      );
+      if (!data.jwttoken) throw new CashKaroError("/token: no jwttoken in response");
+      cachedToken = { value: data.jwttoken, expiresAt: Date.now() + TOKEN_TTL_MS };
+      return data.jwttoken;
+    } finally {
+      tokenInFlight = null;
+    }
+  })();
+  return tokenInFlight;
 }
 
-async function authed<T>(path: string): Promise<T> {
-  return call<T>(path, { method: "GET", headers: { "partner-token": await token() } });
+async function authed<T>(path: string, deadline: Deadline): Promise<T> {
+  const get = async () =>
+    call<T>(path, { method: "GET", headers: { "partner-token": await token(deadline) } }, deadline);
+  try {
+    return await get();
+  } catch (err) {
+    // CashKaro revoked or rotated the token before our 50 minutes were up:
+    // drop it and try once with a fresh one.
+    if (err instanceof CashKaroError && (err.status === 401 || err.status === 403)) {
+      cachedToken = null;
+      return get();
+    }
+    throw err;
+  }
 }
 
 /** `campaign_id=299` from a tracking link; null when missing or literally "null". */
@@ -132,11 +176,14 @@ export function campaignIdOf(link: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Every card in CashKaro's catalogue with its bank name. Throws on any API failure. */
-export async function fetchCatalogue(): Promise<CatalogueCard[]> {
+/**
+ * Every card in CashKaro's catalogue with its bank name. Throws on any API
+ * failure, or once `deadline` (ms since epoch) leaves too little time.
+ */
+export async function fetchCatalogue(opts: { deadline?: number } = {}): Promise<CatalogueCard[]> {
   const [cards, bundle] = await Promise.all([
-    authed<ApiCard[]>("/cardgenius/cards"),
-    authed<{ bank_data?: ApiBank[] }>("/cardgenius/init-bundle"),
+    authed<ApiCard[]>("/cardgenius/cards", opts.deadline),
+    authed<{ bank_data?: ApiBank[] }>("/cardgenius/init-bundle", opts.deadline),
   ]);
   if (!Array.isArray(cards)) throw new CashKaroError("/cardgenius/cards: data is not a list");
   const banks = new Map((bundle.bank_data ?? []).map((b) => [b.id, b.name.trim()]));

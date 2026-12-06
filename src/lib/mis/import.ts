@@ -27,9 +27,18 @@ import { pendingApplicationEvents, type ClickContext, type PendingEvent } from "
  *        → Amplitude: each stage a matched application newly reached (analytics.ts)
  *
  * Merging is forward-only: a stage date once recorded is kept, and the stage
- * is the furthest with a date. The outcome follows the latest report. History
- * gets an entry only when something actually changed, so re-sending a daily
- * file that repeats every case is cheap and quiet.
+ * is the furthest with a date. The outcome and every other detail follow the
+ * latest report. History gets an entry only when the stage, outcome or state
+ * actually changed, so the daily file that repeats every case stays quiet.
+ *
+ * CSV only: an Excel file has already been through Excel, which turns long
+ * ids into "1.78E+13" and rewrites dates — the corruption we asked CashKaro
+ * to avoid.
+ *
+ * Applications are written before the ReportFile is recorded. If recording
+ * fails, the writes stand (they're upserts, and re-uploading the same file
+ * finishes the job). Two simultaneous uploads of one file can each add a
+ * history entry; the second is then reported as a duplicate.
  */
 
 const MAX_ERROR_SAMPLES = 10;
@@ -63,6 +72,14 @@ export interface ImportSummary {
   /** Amplitude events accepted / not accepted (retried on the next import). */
   eventsSent: number;
   eventsFailed: number;
+}
+
+/** .xlsx (a zip) or .xls (an OLE file), by name or by content, whatever the extension says. */
+export function isSpreadsheetFile(fileName: string, content: Buffer): boolean {
+  if (/\.(xlsx|xlsm|xls)$/i.test(fileName)) return true;
+  const zip = content.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  const ole = content.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]));
+  return zip || ole;
 }
 
 /** Header row + data rows as strings. CSV values are read as text, never coerced. */
@@ -206,6 +223,17 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     });
   }
 
+  if (isSpreadsheetFile(input.fileName, input.content)) {
+    return recordRejected(
+      input,
+      hash,
+      emptySummary({
+        error:
+          "Upload the original CSV from CashKaro's email, not an Excel file. Excel changes dates and long ids, so they can't be matched reliably.",
+      }),
+    );
+  }
+
   let table: ReturnType<typeof readTable>;
   try {
     table = readTable(input.content);
@@ -318,8 +346,9 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
       );
       events.push(...due.map((event) => ({ externalId: app.externalId, event })));
     }
-    if (!changed) continue;
-
+    // Every row is written, so details that don't move the stage (a bank
+    // application id filled in later, a newer status time, a reject
+    // category) are kept current. History only records real progress.
     const entry: ApplicationHistoryEntry = {
       at: now,
       fileId,
@@ -332,7 +361,7 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
         filter: { partner: input.partner, brand: reader.brand, externalId: app.externalId },
         update: {
           $set: { ...fields, lastFileId: fileId },
-          $push: { history: entry },
+          ...(changed ? { $push: { history: entry } } : {}),
           $setOnInsert: { partner: input.partner, brand: reader.brand, externalId: app.externalId },
         },
         upsert: true,
@@ -365,7 +394,7 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     });
   } catch (err) {
     // Two uploads of the same file at once: the other one recorded it. The
-    // application upserts above are idempotent, so nothing is doubled.
+    // upserts above leave the same values; only history may have an extra entry.
     if ((err as { code?: number }).code === 11000) {
       return { ...s, status: "duplicate", error: "This exact file was already imported" };
     }

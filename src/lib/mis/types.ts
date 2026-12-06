@@ -69,13 +69,23 @@ export function objectIdOrNull(v: string | null): string | null {
   return v && /^[0-9a-f]{24}$/i.test(v) && Types.ObjectId.isValid(v) ? v.toLowerCase() : null;
 }
 
-/** "02-09-2026" (DD-MM-YYYY) → that calendar date at 00:00 UTC. Undefined if not a real date. */
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+/**
+ * "02-09-2026" (DD-MM-YYYY) → that calendar date at 00:00 UTC.
+ * "02-09-2026 14:33[:05]" → that moment, read as Indian time.
+ * Undefined if it isn't a real date/time.
+ */
 export function parseDmy(v: string): Date | undefined {
-  const m = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(v.trim());
+  const m = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(v.trim());
   if (!m) return undefined;
   const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const date = new Date(Date.UTC(y, mo - 1, d));
-  return date.getUTCDate() === d && date.getUTCMonth() === mo - 1 ? date : undefined;
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCDate() !== d || day.getUTCMonth() !== mo - 1) return undefined;
+  if (m[4] === undefined) return day;
+  const [h, min, s] = [Number(m[4]), Number(m[5]), Number(m[6] ?? 0)];
+  if (h > 23 || min > 59 || s > 59) return undefined;
+  return new Date(day.getTime() + ((h * 60 + min) * 60 + s) * 1000 - IST_OFFSET_MS);
 }
 
 /** The furthest stage that has a date, or null when none do. */
