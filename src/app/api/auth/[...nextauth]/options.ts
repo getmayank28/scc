@@ -12,6 +12,7 @@ import {
   readCookie,
 } from "@/lib/analytics/attribution";
 import { clientIp, sendMetaEvent } from "@/lib/analytics/metaCapi";
+import { trackServerEvent } from "@/lib/analytics/server";
 import {
   hasAdvisorProfile,
   missingProfileFields,
@@ -106,6 +107,22 @@ export const authOptions: NextAuthOptions = {
               fbc: readCookie(cookie, "_fbc"),
               attribution: signupAttribution,
               customData: { method: "whatsapp_otp" },
+            }),
+          );
+          // Amplitude's own "new account" step. signin.succeeded fires for new
+          // and returning users alike, so funnels start here. Carries the ad
+          // attribution from fs_attr, which survives even when the landing
+          // page's UTMs never reached the browser SDK.
+          after(() =>
+            trackServerEvent("user.registered", userId, {
+              method: "whatsapp_otp",
+              utm_source: signupAttribution?.utm_source ?? null,
+              utm_medium: signupAttribution?.utm_medium ?? null,
+              utm_campaign: signupAttribution?.utm_campaign ?? null,
+              utm_content: signupAttribution?.utm_content ?? null,
+              utm_term: signupAttribution?.utm_term ?? null,
+              has_fbclid: Boolean(signupAttribution?.fbclid),
+              landing_path: signupAttribution?.landingPath ?? null,
             }),
           );
         }
