@@ -12,9 +12,11 @@ import {
   normalizeUrl,
   resolveCandidates,
   type Candidate,
+  type ClickIds,
   type Converter,
   type Resolution,
 } from "./resolve";
+import { buildTrackingUrl, routableCashKaroCard, type RoutableCard } from "@/lib/cashkaro/link";
 import type { SubIds } from "./client";
 import type { OutType } from "./outUrl";
 
@@ -35,12 +37,40 @@ export function channelFor(type: OutType): number | undefined {
  * file; the route then sends the user back into the app.
  */
 
+/**
+ * A card switched on in the CashKaro admin tab goes through CashKaro; every
+ * other card falls through to the Cuelinks ladder. A failed lookup also falls
+ * through, so a CashKaro problem never strands an Apply click.
+ */
+async function resolveCashKaro(slug: string, click?: ClickIds): Promise<Resolution | null> {
+  let card: RoutableCard | null = null;
+  try {
+    card = await routableCashKaroCard(slug);
+  } catch (err) {
+    console.error("[resolveCard] CashKaro lookup failed; using Cuelinks", { slug, err });
+  }
+  if (!card) return null;
+  return {
+    step: "cashkaro",
+    destination: card.linkTemplate,
+    // Without a click (health checks, scripts) the link is reported, never followed.
+    redirectUrl: click ? buildTrackingUrl(card.linkTemplate, click) : card.linkTemplate,
+    affiliated: true,
+    campaignId: null,
+    partner: { partnerCardId: card.partnerCardId, campaignId: card.campaignId },
+  };
+}
+
 async function resolveCard(
   slug: string,
   channelId: number | undefined,
   subids: SubIds,
   convert: Converter,
+  click?: ClickIds,
 ): Promise<Resolution | null> {
+  const viaCashKaro = await resolveCashKaro(slug, click);
+  if (viaCashKaro) return viaCashKaro;
+
   const card = await Card.findOne({ slug }, "_id bankId").lean<{
     _id: Types.ObjectId;
     bankId?: Types.ObjectId | null;
@@ -160,15 +190,17 @@ async function resolveOffer(
   return r && { ...r, merchant: offer.portalSlugs[0] ?? null };
 }
 
+/** `click` carries our ids into partner links that take them (CashKaro p2/p3). */
 export function resolveOutbound(
   type: OutType,
   id: string,
   channelId: number | undefined,
   subids: SubIds,
   convert: Converter = cachedConvert,
+  click?: ClickIds,
 ): Promise<Resolution | null> {
+  if (type === "card") return resolveCard(id, channelId, subids, convert, click);
   const fn = {
-    card: resolveCard,
     portal: resolvePortal,
     voucher: resolveVoucher,
     offer: resolveOffer,
