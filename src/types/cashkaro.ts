@@ -34,6 +34,45 @@ export type ReviewAction =
   | { action: "confirm" | "ignore" | "reset" | "enable" | "disable"; ids: string[] }
   | { action: "set"; id: string; cardSlug: string };
 
+export interface MisFileRow {
+  _id: string;
+  brand: string | null;
+  fileName: string;
+  receivedVia: string;
+  receivedBy: string | null;
+  status: "imported" | "rejected" | "failed";
+  error: string | null;
+  rowCount: number;
+  matched: number;
+  unmatched: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  errorRows: number;
+  errorSamples: { row: number; message: string }[];
+  unknownStates: string[];
+  createdAt: string;
+}
+
+export interface UnmatchedApplication {
+  _id: string;
+  brand: string;
+  externalId: string;
+  partnerRef: string | null;
+  stage: string | null;
+  outcome: string;
+  partnerState: string | null;
+  rejectReason: string | null;
+  updatedAt: string;
+  raw?: { sub2?: string; sub3?: string };
+}
+
+export interface MisOverview {
+  files: MisFileRow[];
+  unmatched: UnmatchedApplication[];
+  byOutcome: { _id: { brand: string; outcome: string }; count: number; matched: number }[];
+}
+
 export interface ReviewResult {
   done: string[];
   skipped: { id: string; reason: string }[];

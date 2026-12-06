@@ -15,7 +15,7 @@ import type {
   InboxView,
   TemplatePreview,
 } from "@/types/whatsappInbox";
-import type { CashKaroOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
+import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
 import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
 import api from "./api";
 
@@ -48,6 +48,11 @@ export const admin = api.injectEndpoints({
       query: (body) => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body }),
       transformResponse: (res: { result: ReviewResult }) => res.result,
       invalidatesTags: ["CashKaro"],
+    }),
+    getCashKaroReports: builder.query<MisOverview, void>({
+      query: () => `/admin/affiliate/cashkaro/reports`,
+      transformResponse: (res: { result: MisOverview }) => res.result,
+      providesTags: ["CashKaro"],
     }),
     syncCashKaroCatalogue: builder.mutation<CatalogueSyncResult, void>({
       query: () => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body: { action: "sync" } }),
@@ -361,6 +366,7 @@ export const {
   useGetCashKaroCardsQuery,
   useReviewCashKaroCardsMutation,
   useSyncCashKaroCatalogueMutation,
+  useGetCashKaroReportsQuery,
   useGetWhatsAppMessagesQuery,
   useGetWaConversationsQuery,
   useGetWaConversationQuery,

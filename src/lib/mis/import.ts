@@ -1,0 +1,333 @@
+import { createHash } from "crypto";
+import { Types, type AnyBulkWriteOperation } from "mongoose";
+import * as XLSX from "xlsx";
+import OutboundClick from "@/models/OutboundClick";
+import PartnerApplication, {
+  APPLICATION_STAGES,
+  type ApplicationHistoryEntry,
+  type PartnerApplicationProps,
+  type StageDates,
+} from "@/models/PartnerApplication";
+import type { Partner } from "@/models/PartnerCard";
+import ReportFile, { type ReceivedVia } from "@/models/ReportFile";
+import { READER_LABELS, pickReader } from "./readers";
+import { furthestStage, type MisRow, type ParsedApplication } from "./types";
+
+/**
+ * Imports one partner MIS file:
+ *
+ *   file → same file imported before? stop
+ *        → which bank's reader recognises the headers? none → refuse, never guess
+ *        → reader turns each row into a ParsedApplication (bad rows are counted, not fatal)
+ *        → p2 matched to our OutboundClick, which gives the user and card
+ *        → upsert PartnerApplication on (partner, brand, externalId)
+ *        → ReportFile with the summary
+ *
+ * Merging is forward-only: a stage date once recorded is kept, and the stage
+ * is the furthest with a date. The outcome follows the latest report. History
+ * gets an entry only when something actually changed, so re-sending a daily
+ * file that repeats every case is cheap and quiet.
+ */
+
+const MAX_ERROR_SAMPLES = 10;
+
+export interface ImportInput {
+  partner: Partner;
+  fileName: string;
+  content: Buffer;
+  receivedVia: ReceivedVia;
+  receivedBy: string | null;
+  /** Work everything out but write nothing (the preview script). */
+  dryRun?: boolean;
+}
+
+export interface ImportSummary {
+  status: "imported" | "rejected" | "duplicate";
+  fileId: string | null;
+  /** The earlier import of the same file, for `duplicate`. */
+  duplicateOf: { fileId: string; importedAt: string } | null;
+  brand: string | null;
+  error: string | null;
+  rowCount: number;
+  matched: number;
+  unmatched: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  errorRows: number;
+  errorSamples: { row: number; message: string }[];
+  unknownStates: string[];
+}
+
+/** Header row + data rows as strings. CSV values are read as text, never coerced. */
+export function readTable(content: Buffer): { headers: string[]; rows: MisRow[] } {
+  // `raw: true` keeps CSV values as typed — no "1.78E+13", no date guessing.
+  const wb = XLSX.read(content, { type: "buffer", raw: true, cellDates: false });
+  const sheet = wb.Sheets[wb.SheetNames[0]];
+  if (!sheet) return { headers: [], rows: [] };
+  const matrix = XLSX.utils.sheet_to_json<string[]>(sheet, {
+    header: 1,
+    raw: false,
+    defval: "",
+    blankrows: false,
+  });
+  const [head = [], ...body] = matrix;
+  const headers = head.map((h) => String(h).trim());
+  const rows = body.map((cells) =>
+    Object.fromEntries(headers.map((h, i) => [h, String(cells[i] ?? "")])),
+  );
+  return { headers, rows };
+}
+
+type Existing = Pick<
+  PartnerApplicationProps,
+  | "externalId"
+  | "clickId"
+  | "userId"
+  | "cardSlug"
+  | "attribution"
+  | "stage"
+  | "stageDates"
+  | "outcome"
+  | "partnerState"
+  | "rejectReason"
+>;
+
+interface ClickInfo {
+  userId: string;
+  cardSlug: string | null;
+}
+
+const sameDates = (a: StageDates = {}, b: StageDates = {}) =>
+  APPLICATION_STAGES.every((s) => (a[s]?.getTime() ?? null) === (b[s]?.getTime() ?? null));
+
+/** The stored application after this report row, and whether anything changed. */
+export function mergeApplication(
+  prev: Existing | null,
+  row: ParsedApplication,
+  click: ClickInfo | null,
+): { fields: Partial<PartnerApplicationProps>; changed: boolean } {
+  // Keep a stage's first recorded date; add any the report newly shows.
+  const stageDates: StageDates = { ...row.stageDates };
+  for (const s of APPLICATION_STAGES) {
+    const kept = prev?.stageDates?.[s];
+    if (kept) stageDates[s] = kept;
+  }
+  const stage = furthestStage(stageDates);
+  const outcome = row.outcome !== "rejected" && stageDates.issued ? "issued" : row.outcome;
+
+  const matched = !!click;
+  const fields: Partial<PartnerApplicationProps> = {
+    clickId: matched ? new Types.ObjectId(row.clickId!) : (prev?.clickId ?? null),
+    userId: click?.userId ?? prev?.userId ?? row.userId,
+    cardSlug: click?.cardSlug ?? prev?.cardSlug ?? null,
+    attribution: matched || prev?.attribution === "subid" ? "subid" : "none",
+    partnerRef: row.partnerRef,
+    exitId: row.exitId,
+    campaignId: row.campaignId,
+    bankApplicationId: row.bankApplicationId,
+    bankLeadId: row.bankLeadId,
+    stage,
+    stageDates,
+    outcome,
+    partnerState: row.partnerState,
+    rejectReason: row.rejectReason,
+    rejectCategory: row.rejectCategory,
+    rejectedAtStage: outcome === "rejected" ? stage : null,
+    lastStatusAt: row.lastStatusAt,
+    raw: row.raw,
+  };
+
+  const changed =
+    !prev ||
+    prev.stage !== stage ||
+    prev.outcome !== outcome ||
+    prev.partnerState !== row.partnerState ||
+    prev.rejectReason !== row.rejectReason ||
+    prev.attribution !== fields.attribution ||
+    !sameDates(prev.stageDates, stageDates);
+  return { fields, changed };
+}
+
+function emptySummary(over: Partial<ImportSummary>): ImportSummary {
+  return {
+    status: "rejected",
+    fileId: null,
+    duplicateOf: null,
+    brand: null,
+    error: null,
+    rowCount: 0,
+    matched: 0,
+    unmatched: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    errorRows: 0,
+    errorSamples: [],
+    unknownStates: [],
+    ...over,
+  };
+}
+
+async function recordRejected(input: ImportInput, hash: string, s: ImportSummary) {
+  if (input.dryRun) return s;
+  const file = await ReportFile.create({
+    partner: input.partner,
+    brand: s.brand,
+    fileName: input.fileName,
+    hash,
+    receivedVia: input.receivedVia,
+    receivedBy: input.receivedBy,
+    status: "rejected",
+    error: s.error,
+    rowCount: s.rowCount,
+  });
+  return { ...s, fileId: String(file._id) };
+}
+
+export async function importReport(input: ImportInput): Promise<ImportSummary> {
+  const hash = createHash("sha256").update(input.content).digest("hex");
+
+  const earlier = await ReportFile.findOne(
+    { partner: input.partner, hash, status: "imported" },
+    "_id createdAt",
+  ).lean<{ _id: Types.ObjectId; createdAt: Date } | null>();
+  if (earlier) {
+    return emptySummary({
+      status: "duplicate",
+      duplicateOf: { fileId: String(earlier._id), importedAt: earlier.createdAt.toISOString() },
+      error: "This exact file was already imported",
+    });
+  }
+
+  let table: ReturnType<typeof readTable>;
+  try {
+    table = readTable(input.content);
+  } catch {
+    return recordRejected(input, hash, emptySummary({ error: "Couldn't read the file as CSV or Excel" }));
+  }
+
+  const reader = pickReader(table.headers);
+  if (!reader) {
+    const shown = table.headers.filter(Boolean).slice(0, 8).join(", ");
+    return recordRejected(
+      input,
+      hash,
+      emptySummary({
+        rowCount: table.rows.length,
+        error: `The columns don't match any bank report we can read (${READER_LABELS}). First columns: ${shown || "none"}`,
+      }),
+    );
+  }
+
+  const s = emptySummary({ status: "imported", brand: reader.brand, rowCount: table.rows.length });
+  const unknown = new Set<string>();
+  // Last row wins when a file repeats an application.
+  const parsed = new Map<string, ParsedApplication>();
+  table.rows.forEach((row, i) => {
+    const r = reader.parse(row);
+    if ("error" in r) {
+      s.errorRows++;
+      if (s.errorSamples.length < MAX_ERROR_SAMPLES) {
+        s.errorSamples.push({ row: i + 2, message: r.error }); // +2: header row, 1-based
+      }
+      return;
+    }
+    if (r.unknownState && r.partnerState) unknown.add(r.partnerState);
+    parsed.set(r.externalId, r);
+  });
+  s.unknownStates = [...unknown];
+
+  if (parsed.size === 0) {
+    return recordRejected(input, hash, {
+      ...s,
+      status: "rejected",
+      error: `No usable rows in this ${reader.label} file`,
+    });
+  }
+
+  const apps = [...parsed.values()];
+  const clickIds = [...new Set(apps.map((a) => a.clickId).filter((c): c is string => !!c))];
+  const [clicks, existing] = await Promise.all([
+    OutboundClick.find({ _id: { $in: clickIds } }, "_id userId cardSlug").lean<
+      { _id: Types.ObjectId; userId: string; cardSlug?: string | null }[]
+    >(),
+    PartnerApplication.find(
+      { partner: input.partner, brand: reader.brand, externalId: { $in: [...parsed.keys()] } },
+      "externalId clickId userId cardSlug attribution stage stageDates outcome partnerState rejectReason",
+    ).lean<Existing[]>(),
+  ]);
+  const clickById = new Map(
+    clicks.map((c) => [String(c._id), { userId: c.userId, cardSlug: c.cardSlug ?? null }]),
+  );
+  const prevById = new Map(existing.map((e) => [e.externalId, e]));
+
+  const fileId = new Types.ObjectId();
+  const now = new Date();
+  const ops: AnyBulkWriteOperation<PartnerApplicationProps>[] = [];
+
+  for (const app of apps) {
+    const prev = prevById.get(app.externalId) ?? null;
+    const click = app.clickId ? (clickById.get(app.clickId) ?? null) : null;
+    const { fields, changed } = mergeApplication(prev, app, click);
+
+    if (fields.attribution === "subid") s.matched++;
+    else s.unmatched++;
+    if (!prev) s.created++;
+    else if (changed) s.updated++;
+    else s.unchanged++;
+    if (!changed) continue;
+
+    const entry: ApplicationHistoryEntry = {
+      at: now,
+      fileId,
+      stage: fields.stage ?? null,
+      outcome: fields.outcome!,
+      partnerState: fields.partnerState ?? null,
+    };
+    ops.push({
+      updateOne: {
+        filter: { partner: input.partner, brand: reader.brand, externalId: app.externalId },
+        update: {
+          $set: { ...fields, lastFileId: fileId },
+          $push: { history: entry },
+          $setOnInsert: { partner: input.partner, brand: reader.brand, externalId: app.externalId },
+        },
+        upsert: true,
+      },
+    });
+  }
+
+  if (input.dryRun) return s;
+
+  if (ops.length) await PartnerApplication.bulkWrite(ops, { ordered: false });
+  try {
+    await ReportFile.create({
+      _id: fileId,
+      partner: input.partner,
+      brand: reader.brand,
+      fileName: input.fileName,
+      hash,
+      receivedVia: input.receivedVia,
+      receivedBy: input.receivedBy,
+      status: "imported",
+      rowCount: s.rowCount,
+      matched: s.matched,
+      unmatched: s.unmatched,
+      created: s.created,
+      updated: s.updated,
+      unchanged: s.unchanged,
+      errorRows: s.errorRows,
+      errorSamples: s.errorSamples,
+      unknownStates: s.unknownStates,
+    });
+  } catch (err) {
+    // Two uploads of the same file at once: the other one recorded it. The
+    // application upserts above are idempotent, so nothing is doubled.
+    if ((err as { code?: number }).code === 11000) {
+      return { ...s, status: "duplicate", error: "This exact file was already imported" };
+    }
+    throw err;
+  }
+  return { ...s, fileId: String(fileId) };
+}

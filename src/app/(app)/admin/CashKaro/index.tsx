@@ -11,6 +11,7 @@ import {
 } from "@/store/admin";
 import type { PartnerCardRow, ReviewAction, ReviewResult } from "@/types/cashkaro";
 import { Empty, Section } from "../Affiliate/ReportSections";
+import CashKaroReports from "./Reports";
 
 /**
  * CashKaro card mapping: which of CashKaro's cards is which of ours, and
@@ -406,6 +407,7 @@ export default function CashKaroAdmin() {
           ))}
         </datalist>
       </Section>
+      <CashKaroReports />
     </div>
   );
 }
