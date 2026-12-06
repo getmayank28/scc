@@ -10,6 +10,7 @@ import {
   useSyncCashKaroCatalogueMutation,
 } from "@/store/admin";
 import type { PartnerCardRow, ReviewAction, ReviewResult } from "@/types/cashkaro";
+import TabBar from "@/components/Tab/Tab";
 import { Empty, Section } from "../Affiliate/ReportSections";
 import CashKaroReports from "./Reports";
 
@@ -138,7 +139,23 @@ function OurCardCell({
   );
 }
 
+const TABS = [
+  { label: "Card mapping", value: "mapping" },
+  { label: "Daily reports", value: "reports" },
+];
+
 export default function CashKaroAdmin() {
+  const [tab, setTab] = useState("mapping");
+  return (
+    <div className="flex flex-col gap-4">
+      <TabBar value={tab} tabs={TABS} onChange={setTab} />
+      {tab === "mapping" && <CardMapping />}
+      {tab === "reports" && <CashKaroReports />}
+    </div>
+  );
+}
+
+function CardMapping() {
   const { data, isLoading, isError } = useGetCashKaroCardsQuery();
   const [review, { isLoading: reviewing }] = useReviewCashKaroCardsMutation();
   const [sync, { isLoading: syncing }] = useSyncCashKaroCatalogueMutation();
@@ -407,7 +424,6 @@ export default function CashKaroAdmin() {
           ))}
         </datalist>
       </Section>
-      <CashKaroReports />
     </div>
   );
 }
