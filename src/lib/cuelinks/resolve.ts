@@ -28,9 +28,21 @@ export interface Resolution {
   redirectUrl: string;
   /** True when the click earns commission through some network. */
   affiliated: boolean;
+  /** A Cuelinks campaign id; reports and health re-checks look these up as such. */
   campaignId: number | null;
   /** Merchant the click went to, when the caller can't infer it from the id (offers). */
   merchant?: string | null;
+  /**
+   * Set when a non-Cuelinks partner (CashKaro) serves the click. Its campaign
+   * ids are a different namespace, so they live here, never in `campaignId`.
+   */
+  partner?: { partnerCardId: string; campaignId: number | null };
+}
+
+/** Our ids for the click being resolved; absent for health checks and scripts. */
+export interface ClickIds {
+  clickId: string;
+  userId: string;
 }
 
 export interface Candidate {

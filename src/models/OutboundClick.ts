@@ -13,6 +13,7 @@ export type OutboundStep =
   | "cuelinks" // converted through Cuelinks and affiliated
   | "cuelinks_static" // pre-made Cuelinks link, redirected as-is
   | "gromo" // GroMo link, redirected as-is
+  | "cashkaro" // CashKaro tracking link (PartnerCard), our ids in p2/p3
   | "partner" // another affiliate network's link, redirected as-is
   | "direct" // raw destination, nothing affiliated
   | "bank_site" // card fell back to its bank's website
@@ -31,7 +32,11 @@ export interface OutboundClickProps {
   destination: string;
   redirectUrl: string;
   affiliated: boolean;
+  /** Cuelinks campaign. A CashKaro click's campaign is in `partnerCampaignId`. */
   campaignId?: number | null;
+  /** CashKaro's card (`card_alias`) and campaign, when CashKaro served the click. */
+  partnerCardId?: string | null;
+  partnerCampaignId?: number | null;
   device: "mobile" | "desktop";
   /** The visitor's ad attribution at click time — covers anonymous clicks too. */
   attribution?: Attribution;
@@ -53,6 +58,7 @@ const OutboundClickSchema = new Schema<OutboundClickProps>(
         "cuelinks",
         "cuelinks_static",
         "gromo",
+        "cashkaro",
         "partner",
         "direct",
         "bank_site",
@@ -64,6 +70,8 @@ const OutboundClickSchema = new Schema<OutboundClickProps>(
     redirectUrl: { type: String, required: true },
     affiliated: { type: Boolean, required: true },
     campaignId: { type: Number, default: null },
+    partnerCardId: { type: String, default: null },
+    partnerCampaignId: { type: Number, default: null },
     device: { type: String, enum: ["mobile", "desktop"], required: true },
     attribution: { type: AttributionSchema, required: false },
   },

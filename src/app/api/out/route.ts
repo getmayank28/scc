@@ -14,6 +14,7 @@ import {
   readCookie,
 } from "@/lib/analytics/attribution";
 import { clientIp, sendMetaEvent } from "@/lib/analytics/metaCapi";
+import { trackServerEvent } from "@/lib/analytics/server";
 import Card from "@/models/Card";
 import { festiveCard } from "@/lib/campaign/festive";
 
@@ -33,7 +34,8 @@ async function cardNameFor(slug: string): Promise<string> {
  * GET /api/out?type=card|portal|voucher|offer&id=<slug|offerId>&surface=<surface>[&card=<slug>]
  *
  * Every outbound click goes through here: resolve the destination server-side,
- * monetise it through Cuelinks where possible, log the click, 302 the user on.
+ * monetise it (a card switched on for CashKaro goes through CashKaro, everything
+ * else through Cuelinks where possible), log the click, 302 the user on.
  *
  * Takes ids only, never a URL, so it can't be used as an open redirect. It
  * never dead-ends: anything unresolvable lands back inside the app.
@@ -95,17 +97,20 @@ export async function GET(req: NextRequest) {
     subid5: device,
   };
   const channelId = channelFor(type);
+  // Made before resolving: CashKaro's link carries it (p2) back in their MIS.
+  const clickId = new Types.ObjectId();
 
   let resolution: Resolution | null = null;
   try {
     await dbConnect();
-    resolution = await resolveOutbound(type, id, channelId, subids);
+    resolution = await resolveOutbound(type, id, channelId, subids, undefined, {
+      clickId: clickId.toString(),
+      userId,
+    });
   } catch (err) {
     console.error("[api/out] resolution failed", { type, id, err });
   }
   const final = resolution ?? internal(type, req);
-
-  const clickId = new Types.ObjectId();
 
   // Logged after the response so the redirect never waits on the write.
   after(async () => {
@@ -125,11 +130,33 @@ export async function GET(req: NextRequest) {
         redirectUrl: final.redirectUrl,
         affiliated: final.affiliated,
         campaignId: final.campaignId,
+        partnerCardId: final.partner?.partnerCardId ?? null,
+        partnerCampaignId: final.partner?.campaignId ?? null,
         device,
         ...(attribution ? { attribution } : {}),
       });
     } catch (err) {
       console.error("[api/out] click log failed", err);
+    }
+
+    // First step of the card-application funnel in Amplitude; the later steps
+    // come from partner MIS imports (src/lib/mis/analytics.ts). Signed-in only:
+    // Amplitude joins on our user id.
+    if (type === "card" && final.step !== "internal" && userId !== "anon") {
+      await trackServerEvent(
+        "card_application.redirected",
+        userId,
+        {
+          card_slug: cardSlug ?? null,
+          network: final.step,
+          affiliated: final.affiliated,
+          partner: final.partner ? "cashkaro" : null,
+          surface: safeSurface,
+          click_id: clickId.toString(),
+          device,
+        },
+        { time: clickId.getTimestamp().getTime(), insertId: `redirected:${clickId.toString()}` },
+      );
     }
 
     // Tell Meta about clicks that actually left for a card/merchant. A card

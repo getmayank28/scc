@@ -15,6 +15,8 @@ import type {
   InboxView,
   TemplatePreview,
 } from "@/types/whatsappInbox";
+import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
+import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -35,6 +37,27 @@ export const admin = api.injectEndpoints({
     checkAffiliateHealth: builder.mutation<HealthItem, string>({
       query: (key) => ({ url: `/admin/affiliate/health`, method: "POST", body: { key } }),
       transformResponse: (res: { result: HealthItem }) => res.result,
+    }),
+
+    getCashKaroCards: builder.query<CashKaroOverview, void>({
+      query: () => `/admin/affiliate/cashkaro`,
+      transformResponse: (res: { result: CashKaroOverview }) => res.result,
+      providesTags: ["CashKaro"],
+    }),
+    reviewCashKaroCards: builder.mutation<ReviewResult, ReviewAction>({
+      query: (body) => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body }),
+      transformResponse: (res: { result: ReviewResult }) => res.result,
+      invalidatesTags: ["CashKaro"],
+    }),
+    getCashKaroReports: builder.query<MisOverview, void>({
+      query: () => `/admin/affiliate/cashkaro/reports`,
+      transformResponse: (res: { result: MisOverview }) => res.result,
+      providesTags: ["CashKaro"],
+    }),
+    syncCashKaroCatalogue: builder.mutation<CatalogueSyncResult, void>({
+      query: () => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body: { action: "sync" } }),
+      transformResponse: (res: { result: CatalogueSyncResult }) => res.result,
+      invalidatesTags: ["CashKaro"],
     }),
 
     getCampaignReport: builder.query<CampaignAdminReport, CampaignRange>({
@@ -340,6 +363,10 @@ export const {
   useGetAffiliateCuelinksQuery,
   useGetAffiliateHealthQuery,
   useCheckAffiliateHealthMutation,
+  useGetCashKaroCardsQuery,
+  useReviewCashKaroCardsMutation,
+  useSyncCashKaroCatalogueMutation,
+  useGetCashKaroReportsQuery,
   useGetWhatsAppMessagesQuery,
   useGetWaConversationsQuery,
   useGetWaConversationQuery,

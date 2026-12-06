@@ -3,7 +3,12 @@ import AffiliateTransaction, {
   type AffiliateTransactionProps,
   type TxnStatus,
 } from "@/models/AffiliateTransaction";
-import CampaignClaim, { type CampaignClaimProps, type ClaimStatus } from "@/models/CampaignClaim";
+import CampaignClaim, {
+  type CampaignClaimProps,
+  type ClaimSource,
+  type ClaimStatus,
+} from "@/models/CampaignClaim";
+import PartnerApplication, { type PartnerApplicationProps } from "@/models/PartnerApplication";
 import Card from "@/models/Card";
 import OutboundClick from "@/models/OutboundClick";
 import User from "@/models/User";
@@ -13,18 +18,19 @@ import { CAMPAIGN_SURFACE, FESTIVE, festiveCard, isSameBankSlug } from "./festiv
 import { notifyClaim } from "./notify";
 
 /**
- * Keeps a `CampaignClaim` in step with the Cuelinks transaction behind it.
- * Called after every transaction upsert (webhook and sync); cheap and a no-op
- * for anything that isn't a festive-card application from the campaign page.
+ * Keeps a `CampaignClaim` in step with the application behind it, reported
+ * either by a Cuelinks transaction (webhook and sync) or by CashKaro's daily
+ * MIS (import and reconcile). Cheap, and a no-op for anything that isn't a
+ * festive-card application from the campaign page.
  *
- *   pending                         → applied   (claim created)
- *   validated / payable / … / paid  → approved  (48h voucher clock starts)
- *   rejected                        → rejected  (or a clawback flag if issued)
+ *   Cuelinks pending                   │ CashKaro: in the report        → applied
+ *   validated / payable / … / paid     │ card issued (Card_Created)     → approved
+ *   rejected                           │ rejected                       → rejected
  *
- * A claim never moves backwards: a sync that walks a transaction back to
- * pending leaves an approved claim approved. Every transition is a single
- * conditional update on the current status, so the webhook and the sync
- * racing on one transaction can't both apply it.
+ * Approved starts the 48h voucher clock; rejected after issue only flags a
+ * clawback. A claim never moves backwards: a report that walks back leaves an
+ * approved claim approved. Every transition is a single conditional update on
+ * the current status, so two writers racing on one claim can't both apply it.
  */
 
 type Txn = Pick<
@@ -43,71 +49,130 @@ const TARGET: Record<TxnStatus, Target> = {
   rejected: "rejected",
 };
 
+/** One reported application, whichever network reported it. */
+interface ClaimInput {
+  source: ClaimSource;
+  key: { cuelinksId: number } | { partnerApplicationId: Types.ObjectId };
+  userId: string;
+  cardSlug: string;
+  clickId: Types.ObjectId | null;
+  matchType: "subid" | "inferred";
+  target: Target;
+}
+
 export async function syncClaimForTransaction(cuelinksId: number): Promise<void> {
   const txn = await AffiliateTransaction.findOne(
     { cuelinksId },
     "cuelinksId status kind userId surface cardSlug attribution clickId",
   ).lean<Txn | null>();
-  if (!txn || txn.kind !== "card_application" || !txn.userId) return;
+  if (!txn || txn.kind !== "card_application" || !txn.userId || !txn.cardSlug) return;
   if (txn.surface !== CAMPAIGN_SURFACE || txn.attribution === "none") return;
-  const card = festiveCard(txn.cardSlug);
-  if (!card) return;
+  await syncClaim({
+    source: "cuelinks",
+    key: { cuelinksId },
+    userId: txn.userId,
+    cardSlug: txn.cardSlug,
+    clickId: txn.clickId,
+    matchType: txn.attribution === "inferred" ? "inferred" : "subid",
+    target: TARGET[txn.status],
+  });
+}
 
-  const target = TARGET[txn.status];
-  let claim = await CampaignClaim.findOne({ cuelinksId }).lean<ClaimDoc | null>();
+/**
+ * The same for a CashKaro MIS application. Only applications matched to our
+ * click (p2) count, and only clicks from the campaign page — the click, not
+ * the report, says where the user came from. "Approved" means the card was
+ * issued, not just approved in principle.
+ */
+export async function syncClaimForApplication(applicationId: Types.ObjectId): Promise<void> {
+  const app = await PartnerApplication.findById(
+    applicationId,
+    "attribution clickId userId cardSlug outcome",
+  ).lean<Pick<PartnerApplicationProps, "attribution" | "clickId" | "userId" | "cardSlug" | "outcome"> | null>();
+  if (!app || app.attribution !== "subid" || !app.clickId) return;
+  if (!app.userId || app.userId === "anon") return;
+  if (app.outcome === "not_started") return; // clicked through, no application yet
+  const click = await OutboundClick.findById(app.clickId, "surface cardSlug").lean<{
+    surface?: string;
+    cardSlug?: string | null;
+  } | null>();
+  if (!click || click.surface !== CAMPAIGN_SURFACE) return;
+  const cardSlug = app.cardSlug ?? click.cardSlug;
+  if (!cardSlug) return;
+  await syncClaim({
+    source: "cashkaro",
+    key: { partnerApplicationId: applicationId },
+    userId: app.userId,
+    cardSlug,
+    clickId: app.clickId,
+    matchType: "subid",
+    target: app.outcome === "issued" ? "approved" : app.outcome === "rejected" ? "rejected" : "applied",
+  });
+}
+
+async function syncClaim(input: ClaimInput): Promise<void> {
+  const card = festiveCard(input.cardSlug);
+  if (!card) return;
+  let claim = await CampaignClaim.findOne(input.key).lean<ClaimDoc | null>();
   if (!claim) {
-    claim = await createClaim(txn, card.bank, card.voucher, target);
+    claim = await createClaim(input, card.bank, card.voucher);
     if (!claim) return;
   }
-
-  if (target === "approved") await approve(claim);
-  else if (target === "rejected") await reject(claim);
+  if (input.target === "approved") await approve(claim);
+  else if (input.target === "rejected") await reject(claim);
 }
 
 type ClaimDoc = CampaignClaimProps & { _id: Types.ObjectId };
 
-async function createClaim(
-  txn: Txn,
-  bank: string,
-  amount: number,
-  target: Target,
-): Promise<ClaimDoc | null> {
+async function createClaim(input: ClaimInput, bank: string, amount: number): Promise<ClaimDoc | null> {
   const now = new Date();
-  // Born "applied" whatever the transaction says; approve()/reject() then move
+  // Born "applied" whatever the report says; approve()/reject() then move
   // it on. "Received" is only worth a message when that's still the news.
   const flags: string[] = [];
-  if (txn.attribution === "inferred") flags.push("inferred_match");
-  if (await holdsOtherBankCard(txn.userId!, bank, txn.cardSlug!)) flags.push("holds_bank_card");
+  if (input.matchType === "inferred") flags.push("inferred_match");
+  if (await holdsOtherBankCard(input.userId, bank, input.cardSlug)) flags.push("holds_bank_card");
 
   let created: ClaimDoc;
   try {
     created = (
       await CampaignClaim.create({
-        userId: txn.userId!,
+        userId: input.userId,
         campaign: FESTIVE,
-        cardSlug: txn.cardSlug!,
+        cardSlug: input.cardSlug,
         bank,
         amount,
-        cuelinksId: txn.cuelinksId,
-        clickId: txn.clickId,
-        matchType: txn.attribution === "inferred" ? "inferred" : "subid",
+        source: input.source,
+        cuelinksId: "cuelinksId" in input.key ? input.key.cuelinksId : null,
+        partnerApplicationId:
+          "partnerApplicationId" in input.key ? input.key.partnerApplicationId : null,
+        clickId: input.clickId,
+        matchType: input.matchType,
         status: "applied",
         appliedAt: now,
         flags,
       })
     ).toObject() as ClaimDoc;
   } catch (err) {
-    // The webhook and the sync raced to create it; use the winner's row.
     if ((err as { code?: number }).code === 11000) {
-      return CampaignClaim.findOne({ cuelinksId: txn.cuelinksId }).lean<ClaimDoc | null>();
+      // Two writers raced to create it; use the winner's row.
+      const winner = await CampaignClaim.findOne(input.key).lean<ClaimDoc | null>();
+      if (!winner && input.source === "cashkaro") {
+        // Not a race: the old plain-unique cuelinksId index rejects a second
+        // claim without a cuelinksId. Fix the index; the next import retries.
+        console.error(
+          "[campaign/claims] CashKaro claim blocked by the old cuelinksId index — run scripts/campaign-claim-indexes.ts",
+        );
+      }
+      return winner;
     }
     throw err;
   }
 
-  if (target === "applied") await notifyClaim(created, "received");
+  if (input.target === "applied") await notifyClaim(created, "received");
   await trackServerEvent("cashback.application_received", created.userId, {
     ...(await eventBase(created)),
     matchType: created.matchType,
+    source: input.source,
   });
   return created;
 }
