@@ -56,7 +56,8 @@ export interface AdminClaimRow {
   amount: number;
   status: RewardClaimStatus;
   matchType: "subid" | "inferred";
-  cuelinksId: number;
+  /** Null for claims reported by CashKaro's MIS rather than Cuelinks. */
+  cuelinksId: number | null;
   appliedAt: string;
   approvedAt: string | null;
   issuedAt: string | null;

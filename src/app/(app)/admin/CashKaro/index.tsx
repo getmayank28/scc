@@ -193,9 +193,22 @@ function CardMapping() {
     }
   }
 
+  // Confirm sends the card each row showed, so a row the sync re-matched
+  // since the page loaded is skipped instead of approved unseen.
+  const confirmAction = (ids: string[]): ReviewAction => {
+    const shown = new Map((data?.cards ?? []).map((c) => [c._id, c.cardSlug ?? ""]));
+    return { action: "confirm", ids, expect: Object.fromEntries(ids.map((id) => [id, shown.get(id) ?? ""])) };
+  };
+
   async function confirmAndEnable(ids: string[]) {
+    let confirmed: ReviewResult;
     try {
-      const confirmed = await review({ action: "confirm", ids }).unwrap();
+      confirmed = await review(confirmAction(ids)).unwrap();
+    } catch {
+      toast.error("Confirm failed; nothing was changed");
+      return;
+    }
+    try {
       const enabled = await review({ action: "enable", ids: confirmed.done }).unwrap();
       summarise("Confirmed and switched on", {
         done: enabled.done,
@@ -203,7 +216,9 @@ function CardMapping() {
       });
       setSelected(new Set());
     } catch {
-      toast.error("Confirm and switch on failed");
+      // The confirms are saved; only switching on failed. Say so, so nobody re-reviews them.
+      summarise("Confirmed", confirmed);
+      toast.error("Switching on failed. The matches are confirmed; use Switch on to retry.");
     }
   }
 
@@ -294,7 +309,7 @@ function CardMapping() {
         {ids.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.06] px-3 py-2 text-xs">
             <span className="text-white/70">{ids.length} selected</span>
-            <button type="button" className={btn} disabled={reviewing} onClick={() => run("Confirmed", { action: "confirm", ids })}>
+            <button type="button" className={btn} disabled={reviewing} onClick={() => run("Confirmed", confirmAction(ids))}>
               Confirm match
             </button>
             <button type="button" className={btn} disabled={reviewing} onClick={() => confirmAndEnable(ids)}>
@@ -342,7 +357,7 @@ function CardMapping() {
                   <th className="py-1.5 pr-4 font-medium">CashKaro card</th>
                   <th className="py-1.5 pr-4 font-medium">Our card</th>
                   <th className="py-1.5 pr-4 font-medium">CashKaro status</th>
-                  <th className="py-1.5 font-medium">Clicks via CashKaro</th>
+                  <th className="py-1.5 font-medium">Routing</th>
                 </tr>
               </thead>
               <tbody>
@@ -396,7 +411,7 @@ function CardMapping() {
                           <span className="max-w-56 text-white/45">{r.disabledReason}</span>
                         )}
                         {r.match === "auto" && (
-                          <button type="button" className={btn} disabled={reviewing} onClick={() => run("Confirmed", { action: "confirm", ids: [r._id] })}>
+                          <button type="button" className={btn} disabled={reviewing} onClick={() => run("Confirmed", confirmAction([r._id]))}>
                             Confirm match
                           </button>
                         )}

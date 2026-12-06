@@ -11,6 +11,8 @@ import PartnerApplication, {
 import type { Partner } from "@/models/PartnerCard";
 import ReportFile, { type ReceivedVia } from "@/models/ReportFile";
 import { trackServerEvents } from "@/lib/analytics/server";
+import { syncClaimForApplication } from "@/lib/campaign/claims";
+import { CAMPAIGN_SURFACE, festiveCard } from "@/lib/campaign/festive";
 import { READER_LABELS, pickReader } from "./readers";
 import { furthestStage, type MisRow, type ParsedApplication } from "./types";
 import { pendingApplicationEvents, type ClickContext, type PendingEvent } from "./analytics";
@@ -72,6 +74,8 @@ export interface ImportSummary {
   /** Amplitude events accepted / not accepted (retried on the next import). */
   eventsSent: number;
   eventsFailed: number;
+  /** Festive-campaign claims checked against this report (CashKaro → campaign cashback). */
+  claimsSynced: number;
 }
 
 /** .xlsx (a zip) or .xls (an OLE file), by name or by content, whatever the extension says. */
@@ -189,6 +193,7 @@ function emptySummary(over: Partial<ImportSummary>): ImportSummary {
     unknownStates: [],
     eventsSent: 0,
     eventsFailed: 0,
+    claimsSynced: 0,
     ...over,
   };
 }
@@ -271,7 +276,18 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     if (r.unknownState && r.partnerState) unknown.add(r.partnerState);
     parsed.set(r.externalId, r);
   });
-  s.unknownStates = [...unknown];
+  // Flag a state only the first time it ever shows up for this bank: states
+  // seen in earlier imports are already known to whoever reads the warning.
+  if (unknown.size) {
+    const seen = new Set<string>(
+      await PartnerApplication.distinct("partnerState", {
+        partner: input.partner,
+        brand: reader.brand,
+        partnerState: { $in: [...unknown] },
+      }),
+    );
+    s.unknownStates = [...unknown].filter((st) => !seen.has(st));
+  }
 
   if (parsed.size === 0) {
     return recordRejected(input, hash, {
@@ -323,6 +339,8 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
   const now = new Date();
   const ops: AnyBulkWriteOperation<PartnerApplicationProps>[] = [];
   const events: { externalId: string; event: PendingEvent }[] = [];
+  // Festive-card applications from the campaign page: their cashback claims follow this report.
+  const claimCandidates: string[] = [];
 
   for (const app of apps) {
     const prev = prevById.get(app.externalId) ?? null;
@@ -339,6 +357,9 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     else s.unchanged++;
 
     // Checked on unchanged rows too: an event that failed last time is retried.
+    if (click?.surface === CAMPAIGN_SURFACE && festiveCard(click.cardSlug)) {
+      claimCandidates.push(app.externalId);
+    }
     if (click) {
       const due = pendingApplicationEvents(
         {
@@ -416,7 +437,30 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
   const sent = await sendEvents(input.partner, reader.brand, events);
   s.eventsSent = sent;
   s.eventsFailed = events.length - sent;
+  s.claimsSynced = await syncClaims(input.partner, reader.brand, claimCandidates);
   return { ...s, fileId: String(fileId) };
+}
+
+/**
+ * Moves each festive application's cashback claim along (created, approved on
+ * issue, rejected). A failure is logged and left for the daily reconcile job.
+ */
+async function syncClaims(partner: Partner, brand: string, externalIds: string[]): Promise<number> {
+  if (!externalIds.length) return 0;
+  const rows = await PartnerApplication.find(
+    { partner, brand, externalId: { $in: externalIds } },
+    "_id",
+  ).lean<{ _id: Types.ObjectId }[]>();
+  let done = 0;
+  for (const r of rows) {
+    try {
+      await syncClaimForApplication(r._id);
+      done++;
+    } catch (err) {
+      console.error("[mis/import] festive claim sync failed", String(r._id), err);
+    }
+  }
+  return done;
 }
 
 const EVENT_BATCH = 200;

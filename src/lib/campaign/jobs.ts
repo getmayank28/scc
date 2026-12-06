@@ -1,14 +1,16 @@
 import type { Types } from "mongoose";
 import AffiliateTransaction from "@/models/AffiliateTransaction";
 import CampaignClaim, { type CampaignClaimProps } from "@/models/CampaignClaim";
-import { syncClaimForTransaction } from "./claims";
+import PartnerApplication from "@/models/PartnerApplication";
+import { syncClaimForApplication, syncClaimForTransaction } from "./claims";
 import { CAMPAIGN_SURFACE, FESTIVE_SLUGS } from "./festive";
 import { CLAIM_MESSAGE_KEYS, notifyClaim } from "./notify";
 
 /**
  * Daily campaign upkeep, run from the Cuelinks cron after the transaction sync:
- *   1. reconcile — re-run the claim step for recent campaign transactions, so a
- *      claim update that failed inside a webhook still lands;
+ *   1. reconcile — re-run the claim step for recent campaign transactions and
+ *      CashKaro applications, so a claim update that failed inside a webhook
+ *      or an import still lands;
  *   2. remind users who haven't opened an issued voucher after 3 days;
  *   3. retry WhatsApp messages whose send failed (up to 3 attempts).
  * Everything is idempotent; `deadline` keeps it inside the cron's budget.
@@ -38,6 +40,27 @@ export async function runCampaignJobs({ deadline }: { deadline: number }) {
       out.reconciled++;
     } catch (err) {
       console.error("[campaign/jobs] reconcile failed", t.cuelinksId, err);
+    }
+  }
+
+  // The same for festive applications CashKaro's MIS reported (the import
+  // already did this; this catches a claim step that failed there).
+  const apps = await PartnerApplication.find(
+    {
+      partner: "cashkaro",
+      attribution: "subid",
+      cardSlug: { $in: FESTIVE_SLUGS },
+      updatedAt: { $gte: new Date(now - 45 * DAY) },
+    },
+    "_id",
+  ).lean<{ _id: Types.ObjectId }[]>();
+  for (const a of apps) {
+    if (Date.now() > deadline) return { ...out, outOfTime: true };
+    try {
+      await syncClaimForApplication(a._id);
+      out.reconciled++;
+    } catch (err) {
+      console.error("[campaign/jobs] CashKaro reconcile failed", String(a._id), err);
     }
   }
 

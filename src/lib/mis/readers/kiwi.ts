@@ -11,7 +11,8 @@ import { cell, objectIdOrNull, parseDmy, type MisReader, type MisRow } from "../
  *   application_id_bank, lead_id → bank references
  *   one DD-MM-YYYY date column per stage (STAGE_COLUMNS)
  *   current_state, reject_reason, current_state_time
- * first_name / last_name are dropped and never stored.
+ * `raw` keeps only these columns (RAW_COLUMNS). Names, and any personal
+ * column CashKaro adds later (mobile, email, PAN…), are never stored.
  */
 
 /** CashKaro campaign ids that are Kiwi. A row from any other campaign is refused. */
@@ -39,7 +40,17 @@ const REQUIRED = [
   ...STAGE_COLUMNS.map(([c]) => c),
 ];
 
-const PERSONAL = new Set(["first_name", "last_name"]);
+// An allowlist, not a denylist: an unexpected column is dropped, not stored.
+const RAW_COLUMNS = [
+  ...REQUIRED,
+  "EXIT_ID",
+  "application_id_bank",
+  "lead_id",
+  "current_state_time",
+  "partner",
+  "partner_group",
+  "medium",
+];
 
 // Grouping for the reject-reason breakdown. Unlisted reasons fall into "other"
 // until we've seen them; the raw reason is always kept.
@@ -114,9 +125,7 @@ export const kiwiReader: MisReader = {
       rejectCategory: rejectReason ? (REJECT_CATEGORY[rejectReason] ?? "other") : null,
       lastStatusAt,
       unknownState: !!state && !KNOWN_STATES.has(state),
-      raw: Object.fromEntries(
-        Object.entries(row).filter(([k]) => k !== "" && !PERSONAL.has(k)),
-      ),
+      raw: Object.fromEntries(RAW_COLUMNS.filter((c) => c in row).map((c) => [c, row[c]])),
     };
   },
 };

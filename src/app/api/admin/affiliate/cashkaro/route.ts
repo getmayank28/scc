@@ -21,7 +21,7 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const SYNC_DEADLINE_MS = 50_000;
-const LIST_ACTIONS = new Set(["confirm", "ignore", "reset", "enable", "disable"]);
+const LIST_ACTIONS = new Set(["ignore", "reset", "enable", "disable"]);
 const MAX_IDS = 500;
 
 async function adminId(): Promise<string | null> {
@@ -88,6 +88,20 @@ function parseAction(body: unknown): ReviewAction | "sync" | null {
       ? { action: "set", id: b.id, cardSlug: b.cardSlug.trim() }
       : null;
   }
+  if (b.action === "confirm") {
+    const ids = b.ids;
+    const expect = b.expect as Record<string, unknown> | undefined;
+    const valid =
+      Array.isArray(ids) &&
+      ids.length > 0 &&
+      ids.length <= MAX_IDS &&
+      !!expect &&
+      typeof expect === "object" &&
+      ids.every((id) => typeof id === "string" && typeof expect[id] === "string");
+    return valid
+      ? { action: "confirm", ids: ids as string[], expect: expect as Record<string, string> }
+      : null;
+  }
   if (
     typeof b.action === "string" &&
     LIST_ACTIONS.has(b.action) &&
@@ -96,7 +110,10 @@ function parseAction(body: unknown): ReviewAction | "sync" | null {
     b.ids.length <= MAX_IDS &&
     b.ids.every((id) => typeof id === "string")
   ) {
-    return { action: b.action as Exclude<ReviewAction["action"], "set">, ids: b.ids as string[] };
+    return {
+      action: b.action as "ignore" | "reset" | "enable" | "disable",
+      ids: b.ids as string[],
+    };
   }
   return null;
 }

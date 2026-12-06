@@ -82,17 +82,26 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
           result.skipped.push({ id, reason: "Ignored; pick a card for it instead" });
           continue;
         }
+        if (d.cardSlug !== action.expect[id]) {
+          result.skipped.push({
+            id,
+            reason: "The suggested card changed since you loaded the page; reload and check it",
+          });
+          continue;
+        }
         d.match = "confirmed";
         reviewed(d);
         break;
 
       case "ignore":
+        if (d.enabled) d.disabledReason = `Ignored by ${admin}`;
         d.match = "ignored";
         d.enabled = false;
         reviewed(d);
         break;
 
       case "reset":
+        if (d.enabled) d.disabledReason = `Match cleared by ${admin}`;
         d.cardSlug = null;
         d.match = "unmatched";
         d.enabled = false;

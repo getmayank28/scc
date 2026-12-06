@@ -16,7 +16,8 @@ import mongoose from "mongoose";
 import { dbGuard } from "./cuelinks-shared";
 import { fetchCatalogue } from "../src/lib/cashkaro/client";
 import { matchCard } from "../src/lib/cashkaro/match";
-import { loadOurCards, syncCatalogue } from "../src/lib/cashkaro/sync";
+import { loadOurCards, offReason, syncCatalogue } from "../src/lib/cashkaro/sync";
+import PartnerCard from "../src/models/PartnerCard";
 import { SYNC_KEYS, touchSyncState } from "../src/models/SyncState";
 
 const commit = process.argv.includes("--commit");
@@ -54,6 +55,23 @@ async function main() {
   console.log(`\n${feed.length} cards from CashKaro, ${feed.filter(earning).length} active and paying.`);
   console.log(`Auto-matched: ${auto}. Paying cards needing review: ${review.length}`);
   console.log(review.sort().join("\n"));
+
+  // What the sync would switch off: enabled cards that this feed makes unroutable.
+  const ourSlugs = new Set(ours.map((c) => c.slug));
+  const byId = new Map(feed.map((c) => [c.partnerCardId, c]));
+  const enabled = await PartnerCard.find(
+    { partner: "cashkaro", enabled: true },
+    "partnerCardId name cardSlug",
+  ).lean<{ partnerCardId: string; name: string; cardSlug: string | null }[]>();
+  const off = enabled.flatMap((e) => {
+    const c = byId.get(e.partnerCardId);
+    const reason = c
+      ? offReason({ partnerActive: c.active, commissionable: c.commissionable, campaignId: c.campaignId, cardSlug: e.cardSlug }, ourSlugs)
+      : "No longer in CashKaro's catalogue";
+    return reason ? [`  ${e.name}: ${reason}`] : [];
+  });
+  console.log(`\nEnabled cards the sync would switch off: ${off.length}`);
+  if (off.length) console.log(off.join("\n"));
   console.log("\nDry run — nothing written. Re-run with --commit to store.");
 }
 

@@ -31,7 +31,13 @@ export interface CashKaroOverview {
 }
 
 export type ReviewAction =
-  | { action: "confirm" | "ignore" | "reset" | "enable" | "disable"; ids: string[] }
+  /**
+   * `expect` is the card each row pointed at when the admin looked: a row the
+   * sync has since re-matched is skipped, so Confirm never approves a match
+   * nobody saw.
+   */
+  | { action: "confirm"; ids: string[]; expect: Record<string, string> }
+  | { action: "ignore" | "reset" | "enable" | "disable"; ids: string[] }
   | { action: "set"; id: string; cardSlug: string };
 
 export interface MisFileRow {
