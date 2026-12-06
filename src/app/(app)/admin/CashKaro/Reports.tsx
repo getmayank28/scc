@@ -18,6 +18,8 @@ import { Empty, Section } from "../Affiliate/ReportSections";
 const btn =
   "inline-flex items-center gap-1 rounded-md border border-white/15 px-2.5 py-1 text-xs text-white/85 hover:border-white/40 disabled:opacity-40 cursor-pointer disabled:cursor-default";
 const when = (d: string) => dayjs(d).format("D MMM, HH:mm");
+// Vercel refuses request bodies over 4.5 MB before our route runs; stay under it.
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 function SummaryLine({ s }: { s: Pick<MisFileRow, "rowCount" | "matched" | "unmatched" | "created" | "updated" | "unchanged" | "errorRows"> }) {
   return (
@@ -75,15 +77,24 @@ export default function CashKaroReports() {
 
   async function upload() {
     if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast.error(`This file is ${(file.size / 1024 / 1024).toFixed(1)} MB; the limit is 4 MB. Ask CashKaro to split it by date.`);
+      return;
+    }
     setBusy(true);
     setResult(null);
     try {
       const form = new FormData();
       form.append("file", file);
       const res = await fetch("/api/admin/affiliate/cashkaro/reports", { method: "POST", body: form });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        toast.error(json.message ?? "Upload failed");
+      // The platform answers an oversized body itself, without JSON.
+      if (res.status === 413) {
+        toast.error("File too large to upload (limit 4 MB).");
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        toast.error(json?.message ?? `Upload failed (HTTP ${res.status})`);
         return;
       }
       const r = json.result as ImportSummary;

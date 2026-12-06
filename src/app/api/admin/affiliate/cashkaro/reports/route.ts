@@ -18,7 +18,8 @@ import type { MisOverview } from "@/types/cashkaro";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_BYTES = 15 * 1024 * 1024;
+// Vercel refuses request bodies over 4.5 MB before this runs; the page checks first.
+const MAX_BYTES = 4 * 1024 * 1024;
 
 async function adminId(): Promise<string | null> {
   const session = await getServerSession(authOptions);
@@ -71,7 +72,7 @@ export async function POST(req: Request) {
     return ApiResponse.error("Expected a file upload (form field 'file')", 400);
   }
   if (!file) return ApiResponse.error("Choose a report file to upload", 400);
-  if (file.size > MAX_BYTES) return ApiResponse.error("File is larger than 15 MB", 400);
+  if (file.size > MAX_BYTES) return ApiResponse.error("File is larger than 4 MB", 400);
 
   try {
     await dbConnect();

@@ -35,9 +35,10 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
   };
 
   if (action.action === "set") {
-    const exists = await Card.exists({ slug: action.cardSlug });
+    // Active only, like the matcher: the sync would switch a deactivated card off anyway.
+    const exists = await Card.exists({ slug: action.cardSlug, is_active: { $ne: false } });
     if (!exists) {
-      result.skipped.push({ id: action.id, reason: `No card with slug "${action.cardSlug}"` });
+      result.skipped.push({ id: action.id, reason: `No active card with slug "${action.cardSlug}"` });
       return result;
     }
   }
@@ -48,7 +49,11 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
       ? new Map(
           (
             await PartnerCard.find(
-              { enabled: true, cardSlug: { $in: docs.map((d) => d.cardSlug).filter(Boolean) } },
+              {
+                partner: "cashkaro",
+                enabled: true,
+                cardSlug: { $in: docs.map((d) => d.cardSlug).filter(Boolean) },
+              },
               "_id cardSlug",
             ).lean<{ _id: Types.ObjectId; cardSlug: string }[]>()
           ).map((r) => [r.cardSlug, String(r._id)]),
@@ -59,7 +64,10 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
     const id = String(d._id);
     switch (action.action) {
       case "set":
-        if (d.cardSlug !== action.cardSlug) d.enabled = false;
+        if (d.enabled && d.cardSlug !== action.cardSlug) {
+          d.enabled = false;
+          d.disabledReason = `Re-pointed to another card by ${admin}; switch it on again to route`;
+        }
         d.cardSlug = action.cardSlug;
         d.match = "confirmed";
         reviewed(d);

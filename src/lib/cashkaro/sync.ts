@@ -38,10 +38,17 @@ type Existing = Pick<
   "partnerCardId" | "name" | "match" | "cardSlug" | "enabled" | "partnerActive" | "commissionable"
 >;
 
-/** Our live card list in the shape the matcher wants. */
+/**
+ * Our live cards in the shape the matcher wants. Deactivated cards are left
+ * out: they mustn't be suggested, and a CashKaro card pointing at one is
+ * switched off by the sync (`offReason`).
+ */
 export async function loadOurCards(): Promise<OurCard[]> {
   const [cards, banks] = await Promise.all([
-    Card.find({ slug: { $exists: true, $ne: "" } }, "slug name bankId bankName").lean<
+    Card.find(
+      { slug: { $exists: true, $ne: "" }, is_active: { $ne: false } },
+      "slug name bankId bankName",
+    ).lean<
       { slug: string; name: string; bankId?: unknown; bankName?: string }[]
     >(),
     Bank.find({}, "name").lean<{ _id: unknown; name: string }[]>(),
@@ -62,7 +69,9 @@ export function offReason(
   if (!card.partnerActive) return "CashKaro marked the card inactive";
   if (!card.commissionable) return "CashKaro stopped paying for the card";
   if (card.campaignId === null) return "CashKaro's link has no campaign";
-  if (!card.cardSlug || !ourSlugs.has(card.cardSlug)) return "Our card no longer exists";
+  if (!card.cardSlug || !ourSlugs.has(card.cardSlug)) {
+    return "Our card is no longer active (or was removed)";
+  }
   return null;
 }
 
@@ -128,16 +137,34 @@ export async function syncCatalogue(
 
     if (!prev || prev.match === "auto" || prev.match === "unmatched") {
       const m = matchCard({ name: card.name, bank: card.bankName }, ours);
-      set.candidates = m.candidates;
-      set.cardSlug = m.cardSlug;
-      set.match = m.cardSlug ? "auto" : "unmatched";
+      const rematch: Partial<PartnerCardProps> = {
+        candidates: m.candidates,
+        cardSlug: m.cardSlug,
+        match: m.cardSlug ? "auto" : "unmatched",
+      };
       if (m.cardSlug) result.autoMatched++;
       else result.needsReview++;
+      if (!prev) {
+        Object.assign(set, rematch);
+      } else {
+        // Written only while the row is still unreviewed, so an admin's
+        // confirm/set made while CashKaro was answering isn't overwritten.
+        ops.push({
+          updateOne: {
+            filter: {
+              partner: PARTNER,
+              partnerCardId: card.partnerCardId,
+              match: { $in: ["auto", "unmatched"] },
+            },
+            update: { $set: rematch },
+          },
+        });
+      }
     }
 
     if (prev?.enabled) {
       const reason = offReason(
-        { ...card, partnerActive: card.active, cardSlug: set.cardSlug ?? prev.cardSlug },
+        { ...card, partnerActive: card.active, cardSlug: prev.cardSlug },
         ourSlugs,
       );
       if (reason) {

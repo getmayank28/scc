@@ -42,10 +42,12 @@ const BANK_FILLER = new Set([
   "bank", "ltd", "limited", "india", "small", "finance", "first", "mahindra",
   "of", "the", "card", "cards", "co", "corporation",
 ]);
+// Keyed on the name *after* filler words are stripped: "State Bank of India"
+// is "state" by then, "Bank of Baroda" is "baroda".
 const BANK_ALIASES: Record<string, string> = {
   "american express": "amex",
-  "state bank": "sbi",
-  "state bank sbi": "sbi",
+  state: "sbi",
+  "state sbi": "sbi",
   baroda: "bob",
   bobcard: "bob",
 };

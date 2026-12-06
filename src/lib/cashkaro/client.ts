@@ -51,7 +51,7 @@ interface ApiCard {
 
 interface ApiBank {
   id: number;
-  name: string;
+  name?: string | null;
 }
 
 // Fields copied into `raw`. Not their content (FAQs, images, SEO copy), which
@@ -84,6 +84,12 @@ export class CashKaroError extends Error {
   }
 }
 
+/**
+ * The caller's deadline ran out (before a call, or a call cut short by it).
+ * Not a CashKaro fault: the cron records the step as skipped, not failed.
+ */
+export class CashKaroOutOfTime extends CashKaroError {}
+
 /** False where the CashKaro env vars aren't set (e.g. before keys are provisioned). */
 export function isCashKaroConfigured(): boolean {
   return !!process.env.CASHKARO_API_KEY && !!process.env.CASHKARO_PARTNER_SECRET;
@@ -105,7 +111,7 @@ type Deadline = number | undefined;
 async function call<T>(path: string, init: RequestInit, deadline: Deadline): Promise<T> {
   const { baseUrl } = config();
   const timeout = deadline ? Math.min(TIMEOUT_MS, deadline - Date.now()) : TIMEOUT_MS;
-  if (timeout < 1000) throw new CashKaroError(`${path}: out of time before calling CashKaro`);
+  if (timeout < 1000) throw new CashKaroOutOfTime(`${path}: out of time before calling CashKaro`);
   let res: Response;
   try {
     res = await fetch(`${baseUrl}${path}`, {
@@ -114,6 +120,10 @@ async function call<T>(path: string, init: RequestInit, deadline: Deadline): Pro
       cache: "no-store",
     });
   } catch (err) {
+    // Cut short by the caller's deadline rather than CashKaro's own 30s budget.
+    if ((err as Error)?.name === "TimeoutError" && timeout < TIMEOUT_MS) {
+      throw new CashKaroOutOfTime(`${path}: ran out of time waiting for CashKaro`);
+    }
     throw new CashKaroError(`${path}: request failed (${String(err)})`);
   }
   const body = (await res.json().catch(() => null)) as Envelope<T> | null;
@@ -186,7 +196,12 @@ export async function fetchCatalogue(opts: { deadline?: number } = {}): Promise<
     authed<{ bank_data?: ApiBank[] }>("/cardgenius/init-bundle", opts.deadline),
   ]);
   if (!Array.isArray(cards)) throw new CashKaroError("/cardgenius/cards: data is not a list");
-  const banks = new Map((bundle.bank_data ?? []).map((b) => [b.id, b.name.trim()]));
+  // A bank with no name just leaves its cards' bank blank; it mustn't stop the sync.
+  const banks = new Map<number, string>();
+  for (const b of bundle.bank_data ?? []) {
+    const name = typeof b?.name === "string" ? b.name.trim() : "";
+    if (name) banks.set(b.id, name);
+  }
 
   const out: CatalogueCard[] = [];
   for (const c of cards) {

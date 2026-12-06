@@ -209,7 +209,10 @@ function CardMapping() {
 
   const lastSync = data?.sync;
   const syncFailed = lastSync?.lastResult?.ok === false;
-  const ids = [...selected];
+  // Bulk actions only touch rows that are both selected and on screen now:
+  // a search or filter narrowed after "select all" must not carry hidden,
+  // unreviewed rows into "Confirm and switch on".
+  const ids = rows.filter((r) => selected.has(r._id)).map((r) => r._id);
   const allShown = rows.length > 0 && rows.every((r) => selected.has(r._id));
 
   return (
@@ -288,9 +291,9 @@ function CardMapping() {
           />
         </div>
 
-        {selected.size > 0 && (
+        {ids.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.06] px-3 py-2 text-xs">
-            <span className="text-white/70">{selected.size} selected</span>
+            <span className="text-white/70">{ids.length} selected</span>
             <button type="button" className={btn} disabled={reviewing} onClick={() => run("Confirmed", { action: "confirm", ids })}>
               Confirm match
             </button>

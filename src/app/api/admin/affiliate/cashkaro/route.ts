@@ -7,6 +7,7 @@ import PartnerCard, { type PartnerCardProps } from "@/models/PartnerCard";
 import SyncState, { SYNC_KEYS, touchSyncState } from "@/models/SyncState";
 import { loadOurCards, syncCatalogue } from "@/lib/cashkaro/sync";
 import { applyReview } from "@/lib/cashkaro/review";
+import { fetchCatalogue } from "@/lib/cashkaro/client";
 import type { CashKaroOverview, PartnerCardRow, ReviewAction } from "@/types/cashkaro";
 
 /**
@@ -19,6 +20,7 @@ import type { CashKaroOverview, PartnerCardRow, ReviewAction } from "@/types/cas
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+const SYNC_DEADLINE_MS = 50_000;
 const LIST_ACTIONS = new Set(["confirm", "ignore", "reset", "enable", "disable"]);
 const MAX_IDS = 500;
 
@@ -114,7 +116,10 @@ export async function POST(req: Request) {
   await dbConnect();
   if (action === "sync") {
     try {
-      const result = await syncCatalogue();
+      // Inside maxDuration, so a slow CashKaro ends in a recorded, readable
+      // failure rather than the platform killing the function mid-sync.
+      const deadline = Date.now() + SYNC_DEADLINE_MS;
+      const result = await syncCatalogue(() => fetchCatalogue({ deadline }));
       await touchSyncState(SYNC_KEYS.cashkaroCatalogue, { lastResult: { ...result, ok: true } });
       return ApiResponse.success("synced", 200, result);
     } catch (err) {

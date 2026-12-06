@@ -117,7 +117,8 @@ type Existing = Pick<
   | "analyticsSent"
 >;
 
-type ClickInfo = ClickContext;
+/** Our click as the import resolved it: this row's p2, or the click an earlier report matched. */
+type ClickInfo = ClickContext & { id: string };
 
 const sameDates = (a: StageDates = {}, b: StageDates = {}) =>
   APPLICATION_STAGES.every((s) => (a[s]?.getTime() ?? null) === (b[s]?.getTime() ?? null));
@@ -139,7 +140,7 @@ export function mergeApplication(
 
   const matched = !!click;
   const fields: Partial<PartnerApplicationProps> = {
-    clickId: matched ? new Types.ObjectId(row.clickId!) : (prev?.clickId ?? null),
+    clickId: click ? new Types.ObjectId(click.id) : (prev?.clickId ?? null),
     userId: click?.userId ?? prev?.userId ?? row.userId,
     cardSlug: click?.cardSlug ?? prev?.cardSlug ?? null,
     attribution: matched || prev?.attribution === "subid" ? "subid" : "none",
@@ -281,26 +282,35 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
   }
 
   const apps = [...parsed.values()];
-  const clickIds = [...new Set(apps.map((a) => a.clickId).filter((c): c is string => !!c))];
-  const [clicks, existing] = await Promise.all([
-    OutboundClick.find({ _id: { $in: clickIds } }, "_id userId cardSlug surface createdAt").lean<
-      {
-        _id: Types.ObjectId;
-        userId: string;
-        cardSlug?: string | null;
-        surface?: string | null;
-        createdAt: Date;
-      }[]
-    >(),
-    PartnerApplication.find(
-      { partner: input.partner, brand: reader.brand, externalId: { $in: [...parsed.keys()] } },
-      "externalId clickId userId cardSlug attribution stage stageDates outcome partnerState rejectReason analyticsSent",
-    ).lean<Existing[]>(),
-  ]);
+  const existing = await PartnerApplication.find(
+    { partner: input.partner, brand: reader.brand, externalId: { $in: [...parsed.keys()] } },
+    "externalId clickId userId cardSlug attribution stage stageDates outcome partnerState rejectReason analyticsSent",
+  ).lean<Existing[]>();
+  const prevById = new Map(existing.map((e) => [e.externalId, e]));
+
+  // This report's p2s, plus the clicks earlier reports matched: a later file
+  // that drops or garbles sub2 must not cut a matched application off from
+  // its funnel events.
+  const clickIds = new Set<string>();
+  for (const a of apps) if (a.clickId) clickIds.add(a.clickId);
+  for (const e of existing) if (e.clickId) clickIds.add(String(e.clickId));
+  const clicks = await OutboundClick.find(
+    { _id: { $in: [...clickIds] } },
+    "_id userId cardSlug surface createdAt",
+  ).lean<
+    {
+      _id: Types.ObjectId;
+      userId: string;
+      cardSlug?: string | null;
+      surface?: string | null;
+      createdAt: Date;
+    }[]
+  >();
   const clickById = new Map<string, ClickInfo>(
     clicks.map((c) => [
       String(c._id),
       {
+        id: String(c._id),
         userId: c.userId,
         cardSlug: c.cardSlug ?? null,
         surface: c.surface ?? null,
@@ -308,7 +318,6 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
       },
     ]),
   );
-  const prevById = new Map(existing.map((e) => [e.externalId, e]));
 
   const fileId = new Types.ObjectId();
   const now = new Date();
@@ -317,7 +326,10 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
 
   for (const app of apps) {
     const prev = prevById.get(app.externalId) ?? null;
-    const click = app.clickId ? (clickById.get(app.clickId) ?? null) : null;
+    const click =
+      (app.clickId ? clickById.get(app.clickId) : undefined) ??
+      (prev?.clickId ? clickById.get(String(prev.clickId)) : undefined) ??
+      null;
     const { fields, changed } = mergeApplication(prev, app, click);
 
     if (fields.attribution === "subid") s.matched++;
@@ -333,7 +345,7 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
           partner: input.partner,
           brand: reader.brand,
           externalId: app.externalId,
-          clickId: app.clickId!,
+          clickId: click.id,
           stageDates: fields.stageDates ?? {},
           outcome: fields.outcome!,
           rejectReason: fields.rejectReason ?? null,

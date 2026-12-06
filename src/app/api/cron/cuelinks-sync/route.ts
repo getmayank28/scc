@@ -6,7 +6,7 @@ import { refreshOffers } from "@/lib/cuelinks/offers";
 import { runHealthCheck } from "@/lib/affiliate/health";
 import { runCampaignJobs } from "@/lib/campaign/jobs";
 import { syncCatalogue } from "@/lib/cashkaro/sync";
-import { fetchCatalogue, isCashKaroConfigured } from "@/lib/cashkaro/client";
+import { CashKaroOutOfTime, fetchCatalogue, isCashKaroConfigured } from "@/lib/cashkaro/client";
 
 /**
  * Daily affiliate jobs, run by Vercel Cron (see vercel.json): the Cuelinks
@@ -26,6 +26,8 @@ const HEALTH_DEADLINE_MS = 50_000;
 const CAMPAIGN_DEADLINE_MS = 30_000;
 // CashKaro's catalogue takes ~1–3s in production; whatever it doesn't use goes to health.
 const CASHKARO_DEADLINE_MS = 40_000;
+// Below this, don't start: the token + catalogue calls wouldn't finish.
+const CASHKARO_MIN_MS = 5_000;
 
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
@@ -72,23 +74,31 @@ export async function GET(req: NextRequest) {
 
   // After campaign upkeep, and held to its own deadline, so a slow CashKaro
   // can't starve the jobs above. Skipped, not failed, where the keys aren't
-  // set yet — otherwise every run would report a 500 until they are.
+  // set yet or the earlier jobs left too little time — neither is a CashKaro
+  // fault, and failing would turn every such run into a 500. A skipped day
+  // just leaves yesterday's catalogue in place.
   let cashkaro: unknown = null;
+  const cashkaroDeadline = startedAt + CASHKARO_DEADLINE_MS;
   if (!isCashKaroConfigured()) {
     cashkaro = { skipped: "CASHKARO_API_KEY / CASHKARO_PARTNER_SECRET not set" };
+  } else if (cashkaroDeadline - Date.now() < CASHKARO_MIN_MS) {
+    cashkaro = { skipped: "out of time after the earlier jobs" };
   } else {
     try {
-      const deadline = startedAt + CASHKARO_DEADLINE_MS;
-      cashkaro = await syncCatalogue(() => fetchCatalogue({ deadline }));
+      cashkaro = await syncCatalogue(() => fetchCatalogue({ deadline: cashkaroDeadline }));
       await touchSyncState(SYNC_KEYS.cashkaroCatalogue, {
         lastResult: { ...(cashkaro as object), ok: true },
       });
     } catch (err) {
-      ok = false;
-      console.error("[cron/cuelinks-sync] cashkaro catalogue failed", err);
-      await touchSyncState(SYNC_KEYS.cashkaroCatalogue, {
-        lastResult: { ok: false, error: String(err) },
-      });
+      if (err instanceof CashKaroOutOfTime) {
+        cashkaro = { skipped: err.message };
+      } else {
+        ok = false;
+        console.error("[cron/cuelinks-sync] cashkaro catalogue failed", err);
+        await touchSyncState(SYNC_KEYS.cashkaroCatalogue, {
+          lastResult: { ok: false, error: String(err) },
+        });
+      }
     }
   }
 
