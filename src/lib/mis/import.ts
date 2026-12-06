@@ -10,8 +10,10 @@ import PartnerApplication, {
 } from "@/models/PartnerApplication";
 import type { Partner } from "@/models/PartnerCard";
 import ReportFile, { type ReceivedVia } from "@/models/ReportFile";
+import { trackServerEvents } from "@/lib/analytics/server";
 import { READER_LABELS, pickReader } from "./readers";
 import { furthestStage, type MisRow, type ParsedApplication } from "./types";
+import { pendingApplicationEvents, type ClickContext, type PendingEvent } from "./analytics";
 
 /**
  * Imports one partner MIS file:
@@ -22,6 +24,7 @@ import { furthestStage, type MisRow, type ParsedApplication } from "./types";
  *        → p2 matched to our OutboundClick, which gives the user and card
  *        → upsert PartnerApplication on (partner, brand, externalId)
  *        → ReportFile with the summary
+ *        → Amplitude: each stage a matched application newly reached (analytics.ts)
  *
  * Merging is forward-only: a stage date once recorded is kept, and the stage
  * is the furthest with a date. The outcome follows the latest report. History
@@ -57,6 +60,9 @@ export interface ImportSummary {
   errorRows: number;
   errorSamples: { row: number; message: string }[];
   unknownStates: string[];
+  /** Amplitude events accepted / not accepted (retried on the next import). */
+  eventsSent: number;
+  eventsFailed: number;
 }
 
 /** Header row + data rows as strings. CSV values are read as text, never coerced. */
@@ -91,12 +97,10 @@ type Existing = Pick<
   | "outcome"
   | "partnerState"
   | "rejectReason"
+  | "analyticsSent"
 >;
 
-interface ClickInfo {
-  userId: string;
-  cardSlug: string | null;
-}
+type ClickInfo = ClickContext;
 
 const sameDates = (a: StageDates = {}, b: StageDates = {}) =>
   APPLICATION_STAGES.every((s) => (a[s]?.getTime() ?? null) === (b[s]?.getTime() ?? null));
@@ -165,6 +169,8 @@ function emptySummary(over: Partial<ImportSummary>): ImportSummary {
     errorRows: 0,
     errorSamples: [],
     unknownStates: [],
+    eventsSent: 0,
+    eventsFailed: 0,
     ...over,
   };
 }
@@ -249,22 +255,37 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
   const apps = [...parsed.values()];
   const clickIds = [...new Set(apps.map((a) => a.clickId).filter((c): c is string => !!c))];
   const [clicks, existing] = await Promise.all([
-    OutboundClick.find({ _id: { $in: clickIds } }, "_id userId cardSlug").lean<
-      { _id: Types.ObjectId; userId: string; cardSlug?: string | null }[]
+    OutboundClick.find({ _id: { $in: clickIds } }, "_id userId cardSlug surface createdAt").lean<
+      {
+        _id: Types.ObjectId;
+        userId: string;
+        cardSlug?: string | null;
+        surface?: string | null;
+        createdAt: Date;
+      }[]
     >(),
     PartnerApplication.find(
       { partner: input.partner, brand: reader.brand, externalId: { $in: [...parsed.keys()] } },
-      "externalId clickId userId cardSlug attribution stage stageDates outcome partnerState rejectReason",
+      "externalId clickId userId cardSlug attribution stage stageDates outcome partnerState rejectReason analyticsSent",
     ).lean<Existing[]>(),
   ]);
-  const clickById = new Map(
-    clicks.map((c) => [String(c._id), { userId: c.userId, cardSlug: c.cardSlug ?? null }]),
+  const clickById = new Map<string, ClickInfo>(
+    clicks.map((c) => [
+      String(c._id),
+      {
+        userId: c.userId,
+        cardSlug: c.cardSlug ?? null,
+        surface: c.surface ?? null,
+        createdAt: c.createdAt,
+      },
+    ]),
   );
   const prevById = new Map(existing.map((e) => [e.externalId, e]));
 
   const fileId = new Types.ObjectId();
   const now = new Date();
   const ops: AnyBulkWriteOperation<PartnerApplicationProps>[] = [];
+  const events: { externalId: string; event: PendingEvent }[] = [];
 
   for (const app of apps) {
     const prev = prevById.get(app.externalId) ?? null;
@@ -276,6 +297,27 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     if (!prev) s.created++;
     else if (changed) s.updated++;
     else s.unchanged++;
+
+    // Checked on unchanged rows too: an event that failed last time is retried.
+    if (click) {
+      const due = pendingApplicationEvents(
+        {
+          partner: input.partner,
+          brand: reader.brand,
+          externalId: app.externalId,
+          clickId: app.clickId!,
+          stageDates: fields.stageDates ?? {},
+          outcome: fields.outcome!,
+          rejectReason: fields.rejectReason ?? null,
+          rejectCategory: fields.rejectCategory ?? null,
+          rejectedAtStage: fields.rejectedAtStage ?? null,
+          lastStatusAt: fields.lastStatusAt ?? null,
+          analyticsSent: prev?.analyticsSent ?? [],
+        },
+        click,
+      );
+      events.push(...due.map((event) => ({ externalId: app.externalId, event })));
+    }
     if (!changed) continue;
 
     const entry: ApplicationHistoryEntry = {
@@ -329,5 +371,44 @@ export async function importReport(input: ImportInput): Promise<ImportSummary> {
     }
     throw err;
   }
+
+  const sent = await sendEvents(input.partner, reader.brand, events);
+  s.eventsSent = sent;
+  s.eventsFailed = events.length - sent;
   return { ...s, fileId: String(fileId) };
+}
+
+const EVENT_BATCH = 200;
+
+/**
+ * Sends the import's Amplitude events and records the accepted ones in each
+ * application's `analyticsSent`, so they're never sent again. Rejected ones
+ * stay unrecorded and go out with the next import. Returns how many were sent.
+ */
+async function sendEvents(
+  partner: Partner,
+  brand: string,
+  events: { externalId: string; event: PendingEvent }[],
+): Promise<number> {
+  const accepted = new Map<string, string[]>();
+  for (let i = 0; i < events.length; i += EVENT_BATCH) {
+    const batch = events.slice(i, i + EVENT_BATCH);
+    const ok = await trackServerEvents(batch.map((b) => b.event));
+    batch.forEach((b, j) => {
+      if (!ok[j]) return;
+      accepted.set(b.externalId, [...(accepted.get(b.externalId) ?? []), b.event.key]);
+    });
+  }
+  if (accepted.size) {
+    await PartnerApplication.bulkWrite(
+      [...accepted].map(([externalId, keys]) => ({
+        updateOne: {
+          filter: { partner, brand, externalId },
+          update: { $addToSet: { analyticsSent: { $each: keys } } },
+        },
+      })),
+      { ordered: false },
+    );
+  }
+  return [...accepted.values()].reduce((n, k) => n + k.length, 0);
 }

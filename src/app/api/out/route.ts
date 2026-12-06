@@ -14,6 +14,7 @@ import {
   readCookie,
 } from "@/lib/analytics/attribution";
 import { clientIp, sendMetaEvent } from "@/lib/analytics/metaCapi";
+import { trackServerEvent } from "@/lib/analytics/server";
 import Card from "@/models/Card";
 import { festiveCard } from "@/lib/campaign/festive";
 
@@ -136,6 +137,26 @@ export async function GET(req: NextRequest) {
       });
     } catch (err) {
       console.error("[api/out] click log failed", err);
+    }
+
+    // First step of the card-application funnel in Amplitude; the later steps
+    // come from partner MIS imports (src/lib/mis/analytics.ts). Signed-in only:
+    // Amplitude joins on our user id.
+    if (type === "card" && final.step !== "internal" && userId !== "anon") {
+      await trackServerEvent(
+        "card_application.redirected",
+        userId,
+        {
+          card_slug: cardSlug ?? null,
+          network: final.step,
+          affiliated: final.affiliated,
+          partner: final.partner ? "cashkaro" : null,
+          surface: safeSurface,
+          click_id: clickId.toString(),
+          device,
+        },
+        { time: clickId.getTimestamp().getTime(), insertId: `redirected:${clickId.toString()}` },
+      );
     }
 
     // Tell Meta about clicks that actually left for a card/merchant. A card

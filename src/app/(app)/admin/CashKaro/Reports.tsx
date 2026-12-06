@@ -42,6 +42,12 @@ function ImportResult({ r }: { r: ImportSummary }) {
       </p>
       {r.error && <p>{r.error}</p>}
       {r.status === "imported" && <SummaryLine s={r} />}
+      {r.status === "imported" && (r.eventsSent > 0 || r.eventsFailed > 0) && (
+        <p>
+          {r.eventsSent} stage events sent to Amplitude
+          {r.eventsFailed > 0 ? `; ${r.eventsFailed} didn't go through and will be retried on the next import` : ""}.
+        </p>
+      )}
       {r.unknownStates.length > 0 && (
         <p>
           States we don&apos;t recognise yet (stored as-is): {r.unknownStates.join(", ")}. Ask CashKaro what
