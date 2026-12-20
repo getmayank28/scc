@@ -89,7 +89,7 @@ async function main() {
       console.log(on.ok ? "  ✓ saved and switched on" : `  ✗ saved, but switching on failed: ${on.error}`);
       if (!on.ok) failed++;
     } else {
-      console.log("  ✓ saved (off)");
+      console.log(`  ✓ saved${existing?.enabled ? " (still on)" : " (off)"}`);
     }
   }
 
