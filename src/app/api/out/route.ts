@@ -34,8 +34,9 @@ async function cardNameFor(slug: string): Promise<string> {
  * GET /api/out?type=card|portal|voucher|offer&id=<slug|offerId>&surface=<surface>[&card=<slug>]
  *
  * Every outbound click goes through here: resolve the destination server-side,
- * monetise it (a card switched on for CashKaro goes through CashKaro, everything
- * else through Cuelinks where possible), log the click, 302 the user on.
+ * monetise it (a card switched on for GroMo or CashKaro goes through that
+ * partner, GroMo first; everything else through Cuelinks where possible), log
+ * the click, 302 the user on.
  *
  * Takes ids only, never a URL, so it can't be used as an open redirect. It
  * never dead-ends: anything unresolvable lands back inside the app.
@@ -130,8 +131,10 @@ export async function GET(req: NextRequest) {
         redirectUrl: final.redirectUrl,
         affiliated: final.affiliated,
         campaignId: final.campaignId,
+        partner: final.partner?.name ?? null,
         partnerCardId: final.partner?.partnerCardId ?? null,
         partnerCampaignId: final.partner?.campaignId ?? null,
+        subCode: final.partner?.subCode ?? null,
         device,
         ...(attribution ? { attribution } : {}),
       });
@@ -150,7 +153,8 @@ export async function GET(req: NextRequest) {
           card_slug: cardSlug ?? null,
           network: final.step,
           affiliated: final.affiliated,
-          partner: final.partner ? "cashkaro" : null,
+          partner: final.partner?.name ?? null,
+          ...(final.partner?.subCode ? { sub_code: final.partner.subCode } : {}),
           surface: safeSurface,
           click_id: clickId.toString(),
           device,
