@@ -134,7 +134,7 @@ async function printStatus(userId: string) {
       card: c.cardSlug,
       status: c.status,
       amount: c.amount,
-      simulated: c.cuelinksId >= SIM_BASE,
+      simulated: (c.cuelinksId ?? 0) >= SIM_BASE,
       approvedAt: c.approvedAt?.toISOString().slice(0, 16) ?? "",
       issued: c.voucher ? `${c.voucher.brand}${c.voucher.revealedAt ? " (revealed)" : ""}` : "",
       flags: (c.flags ?? []).join(" "),

@@ -11,11 +11,15 @@ import EmailAdmin from "./Email/page";
 import CardData from "./advisor/CardData";
 import AffiliateAdmin from "./Affiliate";
 import CampaignAdmin from "./Campaign";
+import CashKaroAdmin from "./CashKaro";
+import GroMoAdmin from "./GroMo";
 import { useGetWaUnreadCountQuery } from "@/store/admin";
 
 const tabs = [
   { label: "Card data", value: "card-data" },
   { label: "Affiliate", value: "affiliate" },
+  { label: "CashKaro", value: "cashkaro" },
+  { label: "GroMo", value: "gromo" },
   { label: "Card links", value: "card-links" },
   { label: "Festive campaign", value: "campaign" },
   { label: "Giftors", value: "giftors" },
@@ -49,6 +53,8 @@ const AdminDashboard = () => {
       />
       {selectedValue === "card-data" && <CardData />}
       {selectedValue === "affiliate" && <AffiliateAdmin />}
+      {selectedValue === "cashkaro" && <CashKaroAdmin />}
+      {selectedValue === "gromo" && <GroMoAdmin />}
       {selectedValue === "card-links" && <AdminLinks />}
       {selectedValue === "campaign" && <CampaignAdmin />}
       {selectedValue === "giftors" && <Giftors />}

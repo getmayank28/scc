@@ -2,6 +2,7 @@ import type { Types } from "mongoose";
 import AffiliateTransaction, { type AffiliateTransactionProps } from "@/models/AffiliateTransaction";
 import CampaignClaim, { type CampaignClaimProps } from "@/models/CampaignClaim";
 import OutboundClick from "@/models/OutboundClick";
+import PartnerApplication, { type PartnerApplicationProps } from "@/models/PartnerApplication";
 import SyncState, { SYNC_KEYS } from "@/models/SyncState";
 import User from "@/models/User";
 import WhatsAppMessage from "@/models/WhatsAppMessage";
@@ -246,7 +247,7 @@ export async function claimsByPhone(phone: string): Promise<AdminClaimDetail[]> 
 
   return Promise.all(
     claims.map(async (c) => {
-      const [click, txn, messages] = await Promise.all([
+      const [click, txn, app, messages] = await Promise.all([
         c.clickId
           ? OutboundClick.findById(c.clickId, "createdAt step device").lean<{
               createdAt: Date;
@@ -254,10 +255,18 @@ export async function claimsByPhone(phone: string): Promise<AdminClaimDetail[]> 
               device: string;
             } | null>()
           : null,
-        AffiliateTransaction.findOne({ cuelinksId: c.cuelinksId }, "statusHistory").lean<Pick<
-          AffiliateTransactionProps,
-          "statusHistory"
-        > | null>(),
+        c.cuelinksId != null
+          ? AffiliateTransaction.findOne({ cuelinksId: c.cuelinksId }, "statusHistory").lean<Pick<
+              AffiliateTransactionProps,
+              "statusHistory"
+            > | null>()
+          : null,
+        c.partnerApplicationId
+          ? PartnerApplication.findById(c.partnerApplicationId, "history").lean<Pick<
+              PartnerApplicationProps,
+              "history"
+            > | null>()
+          : null,
         WhatsAppMessage.find({ claimId: c._id }, "createdAt templateId status errorReason")
           .sort({ createdAt: 1 })
           .lean<{ createdAt: Date; templateId?: string; status: string; errorReason?: string }[]>(),
@@ -267,6 +276,13 @@ export async function claimsByPhone(phone: string): Promise<AdminClaimDetail[]> 
       if (click) timeline.push({ at: iso(click.createdAt)!, label: "Apply click", detail: `${click.step} · ${click.device}` });
       for (const h of txn?.statusHistory ?? []) {
         timeline.push({ at: iso(h.at)!, label: `Cuelinks: ${h.status}`, detail: h.source });
+      }
+      for (const h of app?.history ?? []) {
+        timeline.push({
+          at: iso(h.at)!,
+          label: `CashKaro: ${h.stage?.replaceAll("_", " ") ?? "not started"}`,
+          detail: h.outcome + (h.partnerState ? ` (${h.partnerState})` : ""),
+        });
       }
       if (c.approvedAt) timeline.push({ at: iso(c.approvedAt)!, label: "Claim approved" });
       if (c.rejectedAt) timeline.push({ at: iso(c.rejectedAt)!, label: "Claim rejected" });

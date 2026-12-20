@@ -42,13 +42,14 @@ const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 // Only these steps send people to a real merchant/bank page. The others
-// (pre-made Cuelinks, GroMo, other networks) point at an affiliate link, and
+// (pre-made Cuelinks, GroMo, CashKaro, other networks) point at an affiliate link, and
 // fetching one would register a fake affiliate click — so those pages are
 // never fetched.
 const PAGEABLE: OutboundStep[] = ["cuelinks", "direct", "bank_site"];
 
 const STEP_RANK: Record<OutboundStep, number> = {
   cuelinks: 5,
+  cashkaro: 5,
   cuelinks_static: 4,
   gromo: 4,
   partner: 4,

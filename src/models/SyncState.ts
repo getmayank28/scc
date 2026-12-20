@@ -35,6 +35,7 @@ export const SYNC_KEYS = {
   offers: "cuelinks-offers",
   linkHealth: "link-health",
   campaignJobs: "campaign-jobs",
+  cashkaroCatalogue: "cashkaro-catalogue",
 } as const;
 
 /** Stamps `key` as having run now; failures are swallowed (best-effort bookkeeping). */

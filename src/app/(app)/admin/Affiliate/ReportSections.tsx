@@ -249,6 +249,7 @@ const STEP_LABELS: Record<string, string> = {
   cuelinks: "Cuelinks (converted)",
   cuelinks_static: "Cuelinks (pre-made link)",
   gromo: "GroMo",
+  cashkaro: "CashKaro",
   partner: "Other affiliate network",
   direct: "Plain URL — not earning",
   bank_site: "Bank website",

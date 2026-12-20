@@ -15,6 +15,9 @@ import type {
   InboxView,
   TemplatePreview,
 } from "@/types/whatsappInbox";
+import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
+import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
+import type { GroMoAction, GroMoActionResult, GroMoOverview } from "@/types/gromo";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -35,6 +38,37 @@ export const admin = api.injectEndpoints({
     checkAffiliateHealth: builder.mutation<HealthItem, string>({
       query: (key) => ({ url: `/admin/affiliate/health`, method: "POST", body: { key } }),
       transformResponse: (res: { result: HealthItem }) => res.result,
+    }),
+
+    getGroMoCards: builder.query<GroMoOverview, void>({
+      query: () => `/admin/affiliate/gromo`,
+      transformResponse: (res: { result: GroMoOverview }) => res.result,
+      providesTags: ["GroMo"],
+    }),
+    groMoAction: builder.mutation<GroMoActionResult, GroMoAction>({
+      query: (body) => ({ url: `/admin/affiliate/gromo`, method: "POST", body }),
+      transformResponse: (res: { result: GroMoActionResult }) => res.result,
+      invalidatesTags: ["GroMo"],
+    }),
+    getCashKaroCards: builder.query<CashKaroOverview, void>({
+      query: () => `/admin/affiliate/cashkaro`,
+      transformResponse: (res: { result: CashKaroOverview }) => res.result,
+      providesTags: ["CashKaro"],
+    }),
+    reviewCashKaroCards: builder.mutation<ReviewResult, ReviewAction>({
+      query: (body) => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body }),
+      transformResponse: (res: { result: ReviewResult }) => res.result,
+      invalidatesTags: ["CashKaro"],
+    }),
+    getCashKaroReports: builder.query<MisOverview, void>({
+      query: () => `/admin/affiliate/cashkaro/reports`,
+      transformResponse: (res: { result: MisOverview }) => res.result,
+      providesTags: ["CashKaro"],
+    }),
+    syncCashKaroCatalogue: builder.mutation<CatalogueSyncResult, void>({
+      query: () => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body: { action: "sync" } }),
+      transformResponse: (res: { result: CatalogueSyncResult }) => res.result,
+      invalidatesTags: ["CashKaro"],
     }),
 
     getCampaignReport: builder.query<CampaignAdminReport, CampaignRange>({
@@ -340,6 +374,12 @@ export const {
   useGetAffiliateCuelinksQuery,
   useGetAffiliateHealthQuery,
   useCheckAffiliateHealthMutation,
+  useGetGroMoCardsQuery,
+  useGroMoActionMutation,
+  useGetCashKaroCardsQuery,
+  useReviewCashKaroCardsMutation,
+  useSyncCashKaroCatalogueMutation,
+  useGetCashKaroReportsQuery,
   useGetWhatsAppMessagesQuery,
   useGetWaConversationsQuery,
   useGetWaConversationQuery,

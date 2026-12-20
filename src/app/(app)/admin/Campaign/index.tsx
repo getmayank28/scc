@@ -143,7 +143,7 @@ const queueCols: Col<AdminClaimRow>[] = [
   { label: "Approved", value: (r) => r.approvedAt },
   { label: "Hours left", value: (r) => r.hoursLeft },
   { label: "Flags", value: (r) => r.flags.join(" ") },
-  { label: "Cuelinks id", value: (r) => r.cuelinksId },
+  { label: "Reported by", value: (r) => (r.cuelinksId != null ? `Cuelinks ${r.cuelinksId}` : "CashKaro") },
 ];
 
 function QueueTable({ rows }: { rows: AdminClaimRow[] }) {
