@@ -17,6 +17,7 @@ import type {
 } from "@/types/whatsappInbox";
 import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
 import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
+import type { GroMoAction, GroMoActionResult, GroMoOverview } from "@/types/gromo";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -39,6 +40,16 @@ export const admin = api.injectEndpoints({
       transformResponse: (res: { result: HealthItem }) => res.result,
     }),
 
+    getGroMoCards: builder.query<GroMoOverview, void>({
+      query: () => `/admin/affiliate/gromo`,
+      transformResponse: (res: { result: GroMoOverview }) => res.result,
+      providesTags: ["GroMo"],
+    }),
+    groMoAction: builder.mutation<GroMoActionResult, GroMoAction>({
+      query: (body) => ({ url: `/admin/affiliate/gromo`, method: "POST", body }),
+      transformResponse: (res: { result: GroMoActionResult }) => res.result,
+      invalidatesTags: ["GroMo"],
+    }),
     getCashKaroCards: builder.query<CashKaroOverview, void>({
       query: () => `/admin/affiliate/cashkaro`,
       transformResponse: (res: { result: CashKaroOverview }) => res.result,
@@ -363,6 +374,8 @@ export const {
   useGetAffiliateCuelinksQuery,
   useGetAffiliateHealthQuery,
   useCheckAffiliateHealthMutation,
+  useGetGroMoCardsQuery,
+  useGroMoActionMutation,
   useGetCashKaroCardsQuery,
   useReviewCashKaroCardsMutation,
   useSyncCashKaroCatalogueMutation,

@@ -25,7 +25,8 @@ export async function applyReview(action: ReviewAction, admin: string): Promise<
   const valid = ids.filter((id) => Types.ObjectId.isValid(id));
   result.skipped.push(...ids.filter((id) => !Types.ObjectId.isValid(id)).map(notFound));
 
-  const docs: Doc[] = await PartnerCard.find({ _id: { $in: valid } });
+  // CashKaro rows only: GroMo entries are managed in their own tab.
+  const docs: Doc[] = await PartnerCard.find({ _id: { $in: valid }, partner: "cashkaro" });
   const found = new Set(docs.map((d) => String(d._id)));
   result.skipped.push(...valid.filter((id) => !found.has(id)).map(notFound));
 

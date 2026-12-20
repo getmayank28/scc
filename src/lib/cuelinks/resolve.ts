@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import AffiliateLinkCache from "@/models/AffiliateLinkCache";
 import type { LinkNetwork } from "@/types/link";
 import type { OutboundStep } from "@/models/OutboundClick";
+import type { Partner } from "@/models/PartnerCard";
 import { convertLink, type ConvertResult, type SubIds } from "./client";
 
 /**
@@ -33,10 +34,16 @@ export interface Resolution {
   /** Merchant the click went to, when the caller can't infer it from the id (offers). */
   merchant?: string | null;
   /**
-   * Set when a non-Cuelinks partner (CashKaro) serves the click. Its campaign
-   * ids are a different namespace, so they live here, never in `campaignId`.
+   * Set when a PartnerCard entry (CashKaro, GroMo) serves the click. Partner
+   * campaign ids are a different namespace, so they live here, never in
+   * `campaignId`. `subCode` is the GroMo code baked into `redirectUrl`.
    */
-  partner?: { partnerCardId: string; campaignId: number | null };
+  partner?: {
+    name: Partner;
+    partnerCardId: string;
+    campaignId: number | null;
+    subCode?: string;
+  };
 }
 
 /** Our ids for the click being resolved; absent for health checks and scripts. */

@@ -16,7 +16,12 @@ import {
   type Converter,
   type Resolution,
 } from "./resolve";
-import { buildTrackingUrl, routableCashKaroCard, type RoutableCard } from "@/lib/cashkaro/link";
+import OutboundClick from "@/models/OutboundClick";
+import { PARTNER_PRIORITY, type Partner } from "@/models/PartnerCard";
+import { routablePartnerCard, type RoutableCard } from "@/lib/partners/routable";
+import { buildTrackingUrl } from "@/lib/cashkaro/link";
+import { fillTemplate } from "@/lib/gromo/link";
+import { newSubCode } from "@/lib/gromo/subCode";
 import type { SubIds } from "./client";
 import type { OutType } from "./outUrl";
 
@@ -37,33 +42,71 @@ export function channelFor(type: OutType): number | undefined {
  * file; the route then sends the user back into the app.
  */
 
+/** How a partner's template becomes the link one click follows. */
+type LinkBuilder = (
+  card: RoutableCard,
+  click: ClickIds,
+) => Promise<{ redirectUrl: string; subCode?: string }>;
+
+const SUB_CODE_TRIES = 3;
+
+const LINK_BUILDERS: Record<Partner, LinkBuilder> = {
+  cashkaro: async (card, click) => ({ redirectUrl: buildTrackingUrl(card.linkTemplate, click) }),
+  gromo: async (card) => {
+    // 36^8 codes, so a clash is near impossible; checked anyway because a
+    // reused code would credit one user's application to another. The unique
+    // index on OutboundClick.subCode is the backstop.
+    for (let i = 0; i < SUB_CODE_TRIES; i++) {
+      const subCode = newSubCode();
+      if (!(await OutboundClick.exists({ subCode }))) {
+        return { redirectUrl: fillTemplate(card.linkTemplate, subCode), subCode };
+      }
+    }
+    throw new Error("No unused GroMo sub code after several tries");
+  },
+};
+
 /**
- * A card switched on in the CashKaro admin tab goes through CashKaro; every
- * other card falls through to the Cuelinks ladder. A failed lookup also falls
- * through, so a CashKaro problem never strands an Apply click.
+ * A card switched on in a partner admin tab (GroMo, CashKaro) goes through
+ * the first such partner in PARTNER_PRIORITY; every other card falls through
+ * to the Cuelinks ladder. A failed lookup or link moves on to the next one,
+ * so a partner problem never strands an Apply click.
  */
-async function resolveCashKaro(slug: string, click?: ClickIds): Promise<Resolution | null> {
-  let card: RoutableCard | null = null;
-  let redirectUrl: string;
-  try {
-    card = await routableCashKaroCard(slug);
-    if (!card) return null;
-    // Built even without a click (health checks, scripts), so a malformed
-    // link is caught here too; there the template is reported, never followed.
-    const filled = buildTrackingUrl(card.linkTemplate, click ?? { clickId: "", userId: "" });
-    redirectUrl = click ? filled : card.linkTemplate;
-  } catch (err) {
-    console.error("[resolveCard] CashKaro lookup or link failed; using Cuelinks", { slug, err });
-    return null;
+async function resolvePartner(slug: string, click?: ClickIds): Promise<Resolution | null> {
+  for (const partner of PARTNER_PRIORITY) {
+    let card: RoutableCard | null = null;
+    let built: { redirectUrl: string; subCode?: string };
+    try {
+      card = await routablePartnerCard(partner, slug);
+      if (!card) continue;
+      // Built even without a click (health checks, scripts), so a malformed
+      // link is caught here too; there the template is reported, never followed.
+      built = await LINK_BUILDERS[partner](card, click ?? { clickId: "", userId: "" });
+      new URL(built.redirectUrl);
+      if (!click) built = { redirectUrl: card.linkTemplate };
+    } catch (err) {
+      console.error("[resolveCard] partner lookup or link failed; trying the next", {
+        partner,
+        slug,
+        err,
+      });
+      continue;
+    }
+    return {
+      step: partner,
+      destination: card.linkTemplate,
+      redirectUrl: built.redirectUrl,
+      affiliated: true,
+      campaignId: null,
+      partner: {
+        name: partner,
+        partnerCardId: card.partnerCardId,
+        campaignId: card.campaignId,
+        ...(built.subCode ? { subCode: built.subCode } : {}),
+      },
+    };
   }
-  return {
-    step: "cashkaro",
-    destination: card.linkTemplate,
-    redirectUrl,
-    affiliated: true,
-    campaignId: null,
-    partner: { partnerCardId: card.partnerCardId, campaignId: card.campaignId },
-  };
+  return null;
 }
 
 async function resolveCard(
@@ -73,8 +116,8 @@ async function resolveCard(
   convert: Converter,
   click?: ClickIds,
 ): Promise<Resolution | null> {
-  const viaCashKaro = await resolveCashKaro(slug, click);
-  if (viaCashKaro) return viaCashKaro;
+  const viaPartner = await resolvePartner(slug, click);
+  if (viaPartner) return viaPartner;
 
   const card = await Card.findOne({ slug }, "_id bankId").lean<{
     _id: Types.ObjectId;
@@ -195,7 +238,7 @@ async function resolveOffer(
   return r && { ...r, merchant: offer.portalSlugs[0] ?? null };
 }
 
-/** `click` carries our ids into partner links that take them (CashKaro p2/p3). */
+/** `click` carries our ids into partner links that take them (CashKaro p2/p3; GroMo gets a sub code). */
 export function resolveOutbound(
   type: OutType,
   id: string,
