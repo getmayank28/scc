@@ -5,8 +5,8 @@
  * `C6E03`…; the digits vary by link) and lets us append our own variable right
  * after it: 8 characters, letters and digits only. Some links carry the code in
  * several places (HDFC's `LCcode` and `LC2`, Kiwi's `utm_campaign`/`utm_term`/
- * `utm_content`) or inside a longer value (BOB's `utm_medium=ERBPGOC6E02`), so
- * the variable goes after every occurrence.
+ * `utm_content`); GroMo wants the variable once, after the last one. The code
+ * may sit inside a longer value (BOB's `utm_medium=ERBPGOC6E02`).
  *
  * Our 24-character click id doesn't fit, so each click gets a random 8-character
  * code (`OutboundClick.subCode`, unique; see subCode.ts) that a GroMo report can
@@ -25,17 +25,20 @@ export const isSubCode = (s: string): boolean =>
 export type TemplateResult = { ok: true; template: string; slots: number } | { ok: false; error: string };
 
 /**
- * Turns the link GroMo sent into a template: `{sub}` after every partner code.
- * A link that already has `{sub}` is kept as the admin wrote it.
+ * Turns the link GroMo sent into a template: `{sub}` after the last partner
+ * code. A link that already has `{sub}` is kept as the admin wrote it.
  */
 export function prepareTemplate(raw: string): TemplateResult {
   const link = raw.trim();
   if (!link) return { ok: false, error: "Paste GroMo's link" };
   if (/\s/.test(link)) return { ok: false, error: "The link has spaces in it" };
 
+  const last = [...link.matchAll(PARTNER_CODE)].pop();
   const template = link.includes(SUB_PLACEHOLDER)
     ? link
-    : link.replace(PARTNER_CODE, (code) => `${code}${SUB_PLACEHOLDER}`);
+    : last
+      ? `${link.slice(0, last.index + last[0].length)}${SUB_PLACEHOLDER}${link.slice(last.index + last[0].length)}`
+      : link;
   const slots = template.split(SUB_PLACEHOLDER).length - 1;
   if (!slots) {
     return {

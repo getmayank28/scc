@@ -11,8 +11,8 @@ import { Empty, Section } from "../Affiliate/ReportSections";
 /**
  * GroMo links, entered by hand (GroMo has no catalogue API). A card switched
  * on here sends its Apply clicks to GroMo first, then CashKaro, then Cuelinks.
- * Each click's 8-character code is added after every GroMo code (C6E..) in
- * the link, so a GroMo report can be traced back to the click.
+ * Each click's 8-character code is added once, after the last GroMo code
+ * (C6E..) in the link, so a GroMo report can be traced back to the click.
  */
 
 const btn =
