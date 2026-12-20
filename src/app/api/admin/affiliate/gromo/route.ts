@@ -66,12 +66,13 @@ function parseAction(body: unknown): GroMoAction | null {
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
   if (b.action === "save") {
-    if (!str(b.name) || !str(b.cardSlug) || !str(b.link)) return null;
+    if (!str(b.cardSlug) || !str(b.link)) return null;
     if (b.id !== undefined && !str(b.id)) return null;
+    if (b.name !== undefined && !str(b.name)) return null;
     return {
       action: "save",
       ...(b.id ? { id: b.id as string } : {}),
-      name: b.name,
+      ...(b.name ? { name: b.name as string } : {}),
       cardSlug: b.cardSlug,
       link: b.link,
     };

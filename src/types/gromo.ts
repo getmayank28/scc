@@ -2,7 +2,7 @@
 
 export interface GroMoRow {
   _id: string;
-  /** GroMo's label for the link, e.g. "Uni GoldX Credit Card_03". */
+  /** A label for the link; defaults to our card's name. */
   name: string;
   cardSlug: string;
   /** Our card's name, or null when the card is gone or switched off. */
@@ -24,7 +24,7 @@ export interface GroMoOverview {
 
 export type GroMoAction =
   /** Add an entry (no `id`) or change one. A changed card switches it off. */
-  | { action: "save"; id?: string; name: string; cardSlug: string; link: string }
+  | { action: "save"; id?: string; name?: string; cardSlug: string; link: string }
   | { action: "enable" | "disable" | "delete"; id: string };
 
 export type GroMoActionResult = { ok: true; id: string } | { ok: false; error: string };

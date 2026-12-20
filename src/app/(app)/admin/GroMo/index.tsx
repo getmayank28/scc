@@ -40,8 +40,19 @@ function TemplateView({ template }: { template: string }) {
   );
 }
 
-type Draft = { id?: string; name: string; cardSlug: string; link: string };
-const EMPTY: Draft = { name: "", cardSlug: "", link: "" };
+/** `card` is what the admin typed: our card's name (from the list) or its slug. */
+type Draft = { id?: string; name: string; card: string; link: string };
+const EMPTY: Draft = { name: "", card: "", link: "" };
+
+/** The slug for what was typed in the card box, or null when it isn't one of our cards. */
+function slugFor(typed: string, ourCards: { slug: string; name: string }[]): string | null {
+  const t = typed.trim();
+  if (!t) return null;
+  const hit =
+    ourCards.find((c) => c.slug === t) ??
+    ourCards.find((c) => c.name.toLowerCase() === t.toLowerCase());
+  return hit?.slug ?? null;
+}
 
 function EntryForm({
   draft,
@@ -55,43 +66,50 @@ function EntryForm({
   setDraft: (d: Draft) => void;
   ourCards: { slug: string; name: string }[];
   busy: boolean;
-  onSave: () => void;
+  onSave: (cardSlug: string) => void;
   onCancel: () => void;
 }) {
   const preview = draft.link.trim() ? prepareTemplate(draft.link) : null;
-  const cardName = ourCards.find((c) => c.slug === draft.cardSlug.trim())?.name;
+  const slug = slugFor(draft.card, ourCards);
+  const sameName = slug ? ourCards.filter((c) => c.name === ourCards.find((o) => o.slug === slug)?.name) : [];
   return (
     <form
       className="flex flex-col gap-2 rounded-lg bg-white/[0.05] p-3"
       onSubmit={(e) => {
         e.preventDefault();
-        onSave();
+        if (slug) onSave(slug);
       }}
     >
       <p className="text-xs font-medium text-white/80">{draft.id ? "Edit GroMo link" : "Add a GroMo link"}</p>
       <div className="flex flex-wrap gap-2">
-        <input
-          id="gromo-name"
-          value={draft.name}
-          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-          placeholder="GroMo's name, e.g. Uni GoldX Credit Card_03"
-          aria-label="GroMo's name for the link"
-          className={`${input} w-72`}
-        />
         <div className="flex flex-col gap-0.5">
           <input
             id="gromo-card"
             list="gromo-our-cards"
-            value={draft.cardSlug}
-            onChange={(e) => setDraft({ ...draft, cardSlug: e.target.value })}
-            placeholder="Our card (slug)"
+            value={draft.card}
+            onChange={(e) => setDraft({ ...draft, card: e.target.value })}
+            placeholder="Search our card"
             aria-label="Our card"
             className={`${input} w-80`}
           />
-          <span className={`text-[11px] ${cardName ? "text-white/55" : "text-white/35"}`}>
-            {cardName ?? (draft.cardSlug.trim() ? "Not an active card of ours" : "Pick from the list")}
+          <span className={`text-[11px] ${slug ? "text-white/55" : "text-white/35"}`}>
+            {slug
+              ? sameName.length > 1
+                ? `Several cards have this name; type the slug instead`
+                : slug
+              : draft.card.trim()
+                ? "Not an active card of ours"
+                : "Type to search, then pick"}
           </span>
         </div>
+        <input
+          id="gromo-name"
+          value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          placeholder="Label (optional), e.g. Uni GoldX_03"
+          aria-label="Label for the link (optional)"
+          className={`${input} h-fit w-64`}
+        />
       </div>
       <textarea
         id="gromo-link"
@@ -118,7 +136,7 @@ function EntryForm({
         <button
           type="submit"
           className={btn}
-          disabled={busy || !draft.name.trim() || !cardName || !preview?.ok}
+          disabled={busy || !slug || sameName.length > 1 || !preview?.ok}
         >
           {draft.id ? "Save changes" : "Add (switched off)"}
         </button>
@@ -148,7 +166,8 @@ export default function GroMoAdmin() {
     }
   }
 
-  const edit = (r: GroMoRow) => setDraft({ id: r._id, name: r.name, cardSlug: r.cardSlug, link: r.link });
+  const edit = (r: GroMoRow) =>
+    setDraft({ id: r._id, name: r.name === r.cardName ? "" : r.name, card: r.cardSlug, link: r.link });
 
   return (
     <div className="flex flex-col gap-4 text-white">
@@ -165,8 +184,8 @@ export default function GroMoAdmin() {
       >
         <datalist id="gromo-our-cards">
           {ourCards.map((c) => (
-            <option key={c.slug} value={c.slug}>
-              {c.name}
+            <option key={c.slug} value={c.name}>
+              {c.slug}
             </option>
           ))}
         </datalist>
@@ -178,9 +197,15 @@ export default function GroMoAdmin() {
             ourCards={ourCards}
             busy={busy}
             onCancel={() => setDraft(null)}
-            onSave={async () => {
+            onSave={async (cardSlug) => {
               const ok = await run(
-                { action: "save", ...draft },
+                {
+                  action: "save",
+                  ...(draft.id ? { id: draft.id } : {}),
+                  ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
+                  cardSlug,
+                  link: draft.link,
+                },
                 draft.id ? "Saved" : "Added. Switch it on to route clicks through GroMo.",
               );
               if (ok) setDraft(null);

@@ -52,13 +52,15 @@ async function save(
   a: Extract<GroMoAction, { action: "save" }>,
   admin: string,
 ): Promise<GroMoActionResult> {
-  const name = a.name.trim();
   const cardSlug = a.cardSlug.trim();
-  if (!name || name.length > NAME_MAX) {
-    return { ok: false, error: `Give GroMo's name for the link (up to ${NAME_MAX} characters)` };
-  }
-  if (!(await Card.exists({ slug: cardSlug, is_active: { $ne: false } }))) {
-    return { ok: false, error: `No active card with slug "${cardSlug}"` };
+  const card = await Card.findOne({ slug: cardSlug, is_active: { $ne: false } }, "name").lean<{
+    name?: string;
+  } | null>();
+  if (!card) return { ok: false, error: `No active card with slug "${cardSlug}"` };
+  // Optional label (e.g. GroMo's "Uni GoldX Credit Card_03"); our card's name otherwise.
+  const name = a.name?.trim() || card.name || cardSlug;
+  if (name.length > NAME_MAX) {
+    return { ok: false, error: `Keep the label under ${NAME_MAX} characters` };
   }
   const prepared = prepareTemplate(a.link);
   if (!prepared.ok) return prepared;
