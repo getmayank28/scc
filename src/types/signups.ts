@@ -16,6 +16,8 @@ export const MAX_SIGNUP_RANGE_DAYS = 7;
 export interface SignupCampaign {
   campaign: string;
   signups: number;
+  /** First and latest signup carrying this campaign (the campaign's active span). */
+  firstSignupAt: string;
   lastSignupAt: string;
 }
 
