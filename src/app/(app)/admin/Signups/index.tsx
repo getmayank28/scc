@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils/index";
 /**
  * New signups by ad campaign (utm_campaign at sign-up), split by whether they
  * clicked out through /api/out. Campaign is required; signup dates are IST
- * days (default today, at most 7); partner narrows which clicks count.
+ * days (at most 7; picking a campaign jumps to its last 7 active days);
+ * partner narrows which clicks count.
  */
 
 const PARTNER_LABEL: Record<ClickPartner | "all", string> = {
@@ -35,14 +36,9 @@ const shift = (day: string, days: number) => dayjs(day).add(days, "day").format(
 const when = (d: string | null) => (d ? dayjs(d).format("D MMM, HH:mm") : "—");
 const pct = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : "—");
 
-/** Signup window presets, in days ending today (IST). */
-const DAY_PRESETS = [
-  { days: 1, label: "Today" },
-  { days: 2, label: "Last 2 days" },
-  { days: 3, label: "Last 3 days" },
-  { days: 5, label: "Last 5 days" },
-  { days: MAX_SIGNUP_RANGE_DAYS, label: `Last ${MAX_SIGNUP_RANGE_DAYS} days` },
-];
+/** IST calendar day (YYYY-MM-DD) of an ISO timestamp. */
+const istDay = (iso: string) => new Date(Date.parse(iso) + 330 * 60 * 1000).toISOString().slice(0, 10);
+const fmtDay = (day: string) => dayjs(day).format("D MMM YYYY");
 
 const list = (xs: string[]) => xs.join(" | ");
 
@@ -68,13 +64,42 @@ const cols: Col<SignupRow>[] = [
 export default function SignupsAdmin() {
   const today = todayIst();
   const [campaign, setCampaign] = useState("");
-  const [days, setDays] = useState(1);
-  const to = today;
-  const from = shift(today, -(days - 1));
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(today);
   const [partner, setPartner] = useState<SignupPartnerFilter>("all");
   const [clicked, setClicked] = useState(true);
 
   const campaigns = useGetSignupCampaignsQuery();
+  const selected = campaigns.data?.find((c) => c.campaign === campaign);
+  const firstDay = selected ? istDay(selected.firstSignupAt) : undefined;
+  const lastDay = selected ? istDay(selected.lastSignupAt) : undefined;
+
+  // A campaign may have ended long ago: open on its last 7 active days, not today.
+  const pickCampaign = (value: string) => {
+    setCampaign(value);
+    const c = campaigns.data?.find((x) => x.campaign === value);
+    if (!c) return;
+    const end = istDay(c.lastSignupAt);
+    const start = shift(end, -(MAX_SIGNUP_RANGE_DAYS - 1));
+    const first = istDay(c.firstSignupAt);
+    setTo(end);
+    setFrom(start < first ? first : start);
+  };
+
+  // At most MAX days: moving one end past the limit drags the other along.
+  const span = MAX_SIGNUP_RANGE_DAYS - 1;
+  const onFrom = (v: string) => {
+    if (!v) return;
+    setFrom(v);
+    if (v > to) setTo(v);
+    else if (shift(v, span) < to) setTo(shift(v, span));
+  };
+  const onTo = (v: string) => {
+    if (!v) return;
+    setTo(v);
+    if (v < from) setFrom(v);
+    else if (shift(v, -span) > from) setFrom(shift(v, -span));
+  };
   const report = useGetSignupReportQuery(
     { campaign, from, to, partner, clicked },
     { skip: !campaign, refetchOnMountOrArgChange: 60 },
@@ -95,27 +120,40 @@ export default function SignupsAdmin() {
             Campaign *
             <select
               value={campaign}
-              onChange={(e) => setCampaign(e.target.value)}
+              onChange={(e) => pickCampaign(e.target.value)}
               className={cn(field, "min-w-64")}
               disabled={campaigns.isLoading}
             >
               <option value="">{campaigns.isLoading ? "Loading…" : "Choose a campaign"}</option>
               {campaigns.data?.map((c) => (
                 <option key={c.campaign} value={c.campaign}>
-                  {c.campaign} ({c.signups.toLocaleString("en-IN")})
+                  {c.campaign} ({c.signups.toLocaleString("en-IN")}) · {dayjs(istDay(c.firstSignupAt)).format("D MMM")} –{" "}
+                  {dayjs(istDay(c.lastSignupAt)).format("D MMM")}
                 </option>
               ))}
             </select>
           </label>
           <label className={label}>
-            Signed up
-            <select value={days} onChange={(e) => setDays(Number(e.target.value))} className={field}>
-              {DAY_PRESETS.map((p) => (
-                <option key={p.days} value={p.days}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
+            Signed up from
+            <input
+              type="date"
+              value={from}
+              min={firstDay}
+              max={today}
+              onChange={(e) => onFrom(e.target.value)}
+              className={field}
+            />
+          </label>
+          <label className={label}>
+            to
+            <input
+              type="date"
+              value={to}
+              min={firstDay}
+              max={today}
+              onChange={(e) => onTo(e.target.value)}
+              className={field}
+            />
           </label>
           <label className={label}>
             Partner
@@ -141,6 +179,14 @@ export default function SignupsAdmin() {
             Had an outbound click
           </label>
         </div>
+        {selected && firstDay && lastDay && (
+          <p className="text-xs text-white/60">
+            <span className="text-white/85">{selected.campaign}</span> · first signup{" "}
+            <span className="text-white/85">{fmtDay(firstDay)}</span> · latest signup{" "}
+            <span className="text-white/85">{fmtDay(lastDay)}</span> · {selected.signups.toLocaleString("en-IN")} signups
+            in total. Pick up to {MAX_SIGNUP_RANGE_DAYS} days at a time.
+          </p>
+        )}
         {campaigns.isError && <Empty>Couldn&apos;t load campaigns.</Empty>}
       </Section>
 
@@ -210,12 +256,12 @@ export default function SignupsAdmin() {
                           <div className="mt-0.5 flex gap-2 text-xs">
                             {r.phone && (
                               <a
-                                href={`/admin?tab=whatsapp&wa=${encodeURIComponent(r.phone)}`}
+                                href={`/admin?tab=share-link&phone=${encodeURIComponent(r.phone)}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-green-300/80 underline hover:text-green-300"
+                                className="text-orange-300/80 underline hover:text-orange-300"
                               >
-                                WhatsApp
+                                Card link
                               </a>
                             )}
                             {!r.promotionalConsent && <span className="text-amber-300/90">No promo consent</span>}

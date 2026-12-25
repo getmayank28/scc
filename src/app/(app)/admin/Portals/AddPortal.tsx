@@ -67,7 +67,7 @@ const AddPortal = ({
         status,
       }).unwrap();
 
-      toast.success("Portal added successfully");
+      toast.success("Merchant added successfully");
 
       // reset
       setName("");
@@ -79,7 +79,7 @@ const AddPortal = ({
       onChange();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } catch (err: any) {
-      toast.error(err?.data?.message || "Failed to create portal");
+      toast.error(err?.data?.message || "Failed to create merchant");
     }
   };
 
@@ -96,7 +96,7 @@ const AddPortal = ({
       <form onSubmit={handleSubmit} className="grid gap-4">
         {/* NAME */}
         <Input
-          placeholder="Enter Portal Name"
+          placeholder="Enter Merchant Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           className="text-white h-12 border-primary-orange"
@@ -121,7 +121,7 @@ const AddPortal = ({
         {/* PORTAL TYPE */}
         <Select value={portalType} onValueChange={setPortalType}>
         <SelectTrigger className="!h-12 w-full border-primary-orange text-white">
-            <SelectValue placeholder="Select Portal Type" />
+            <SelectValue placeholder="Select Merchant Type" />
           </SelectTrigger>
           <SelectContent className="relative z-[9999999999]">
             {portalTypes.map((type) => (

@@ -25,9 +25,9 @@ const RemovePortal = ({
 
     try {
       await deletePortal(portal.id).unwrap();
-      toast.success("Portal successfully deleted");
+      toast.success("Merchant successfully deleted");
     } catch {
-      toast.error("Failed to delete portal, please try again later");
+      toast.error("Failed to delete merchant, please try again later");
     }
 
     onChange?.();

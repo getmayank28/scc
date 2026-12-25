@@ -95,23 +95,43 @@ const campaignMatch = (campaign: string) =>
 
 /** Every signup campaign with its signup count, most recently active first. */
 export async function signupCampaigns(): Promise<SignupCampaign[]> {
-  const rows = await User.aggregate<{ _id: string | null; signups: number; last: Types.ObjectId }>([
-    { $group: { _id: "$signupAttribution.utm_campaign", signups: { $sum: 1 }, last: { $max: "$_id" } } },
+  const rows = await User.aggregate<{
+    _id: string | null;
+    signups: number;
+    first: Types.ObjectId;
+    last: Types.ObjectId;
+  }>([
+    {
+      $group: {
+        _id: "$signupAttribution.utm_campaign",
+        signups: { $sum: 1 },
+        first: { $min: "$_id" },
+        last: { $max: "$_id" },
+      },
+    },
   ]);
 
-  const merged = new Map<string, { signups: number; last: Date }>();
+  // null and "" both mean no campaign; fold them into one entry.
+  const merged = new Map<string, { signups: number; first: Date; last: Date }>();
   for (const r of rows) {
     const campaign = r._id || NO_CAMPAIGN;
+    const first = r.first.getTimestamp();
     const last = r.last.getTimestamp();
     const prev = merged.get(campaign);
     merged.set(campaign, {
       signups: (prev?.signups ?? 0) + r.signups,
+      first: prev && prev.first < first ? prev.first : first,
       last: prev && prev.last > last ? prev.last : last,
     });
   }
 
   return [...merged]
-    .map(([campaign, v]) => ({ campaign, signups: v.signups, lastSignupAt: v.last.toISOString() }))
+    .map(([campaign, v]) => ({
+      campaign,
+      signups: v.signups,
+      firstSignupAt: v.first.toISOString(),
+      lastSignupAt: v.last.toISOString(),
+    }))
     .sort((a, b) => b.lastSignupAt.localeCompare(a.lastSignupAt));
 }
 
