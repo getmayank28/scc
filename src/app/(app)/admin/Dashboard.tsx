@@ -14,57 +14,103 @@ import CampaignAdmin from "./Campaign";
 import CashKaroAdmin from "./CashKaro";
 import GroMoAdmin from "./GroMo";
 import SignupsAdmin from "./Signups";
+import ShareLinkAdmin from "./ShareLink";
 import { useGetWaUnreadCountQuery } from "@/store/admin";
 
-const tabs = [
-  { label: "Card data", value: "card-data" },
-  { label: "Affiliate", value: "affiliate" },
-  { label: "Signups", value: "signups" },
-  { label: "CashKaro", value: "cashkaro" },
-  { label: "GroMo", value: "gromo" },
-  { label: "Card links", value: "card-links" },
-  { label: "Festive campaign", value: "campaign" },
-  { label: "Giftors", value: "giftors" },
-  { label: "Portals", value: "portals" },
-  { label: "WhatsApp", value: "whatsapp" },
-  { label: "Email", value: "email" },
-  { label: "Raised tickets", value: "raised-tickets" },
+type Tab = { label: string; value: string; render?: () => React.ReactNode; children?: Tab[] };
+
+// A tab either renders a page or groups sub-tabs (Partners, Utils).
+const tabs: Tab[] = [
+  { label: "Card data", value: "card-data", render: () => <CardData /> },
+  {
+    label: "Partners",
+    value: "partners",
+    children: [
+      { label: "CashKaro", value: "cashkaro", render: () => <CashKaroAdmin /> },
+      { label: "GroMo", value: "gromo", render: () => <GroMoAdmin /> },
+      { label: "Cuelinks", value: "cuelinks", render: () => <AffiliateAdmin /> },
+    ],
+  },
+  {
+    label: "Utils",
+    value: "utils",
+    children: [
+      { label: "Signups", value: "signups", render: () => <SignupsAdmin /> },
+      { label: "Share card link", value: "share-link", render: () => <ShareLinkAdmin /> },
+    ],
+  },
+  {
+    // Where outbound clicks land: card apply links, merchants, voucher stores.
+    label: "Destinations",
+    value: "destinations",
+    children: [
+      { label: "Card links", value: "card-links", render: () => <AdminLinks /> },
+      { label: "Merchants", value: "portals", render: () => <Portals /> },
+      { label: "Giftors", value: "giftors", render: () => <Giftors /> },
+    ],
+  },
+  {
+    label: "Communication",
+    value: "communication",
+    children: [
+      { label: "WhatsApp", value: "whatsapp", render: () => <WhatsAppAdmin /> },
+      { label: "Email", value: "email", render: () => <EmailAdmin /> },
+      { label: "Raised tickets", value: "raised-tickets", render: () => <RaisedTickets /> },
+    ],
+  },
+  { label: "Festive campaign", value: "campaign", render: () => <CampaignAdmin /> },
 ];
+
+// Old ?tab= values that were renamed, so existing links keep working.
+const ALIASES: Record<string, string> = { affiliate: "cuelinks", merchants: "portals" };
+
+/** ?tab=<value> may name a top tab or a sub-tab; returns [top, sub]. */
+function initialTabs(raw: string | null): [string, Record<string, string>] {
+  const subs = Object.fromEntries(
+    tabs.filter((t) => t.children).map((t) => [t.value, t.children![0].value]),
+  );
+  const v = raw ? (ALIASES[raw] ?? raw) : null;
+  if (v) {
+    if (tabs.some((t) => t.value === v)) return [v, subs];
+    const parent = tabs.find((t) => t.children?.some((c) => c.value === v));
+    if (parent) return [parent.value, { ...subs, [parent.value]: v }];
+  }
+  return ["card-data", subs];
+}
 
 const AdminDashboard = () => {
   const searchParams = useSearchParams();
-  // ?tab=<value> opens a tab directly (e.g. links into the WhatsApp inbox).
-  const [selectedValue, setSelectedValue] = useState(() => {
-    const t = searchParams.get("tab");
-    return tabs.some((x) => x.value === t) ? t! : "card-data";
-  });
+  const [[initialTop, initialSubs]] = useState(() => initialTabs(searchParams.get("tab")));
+  const [top, setTop] = useState(initialTop);
+  // Remembers each group's selected sub-tab while switching between groups.
+  const [subs, setSubs] = useState(initialSubs);
+
   const { data: waUnread } = useGetWaUnreadCountQuery(undefined, {
     pollingInterval: 30_000,
     skipPollingIfUnfocused: true,
   });
-  const tabsWithBadges = tabs.map((t) =>
-    t.value === "whatsapp" && waUnread?.count ? { ...t, label: `WhatsApp (${waUnread.count})` } : t,
-  );
+  // Unread WhatsApp count shows on the Communication tab and its WhatsApp sub-tab.
+  const badge = (t: Tab) =>
+    (t.value === "communication" || t.value === "whatsapp") && waUnread?.count
+      ? { label: `${t.label} (${waUnread.count})`, value: t.value }
+      : { label: t.label, value: t.value };
+  const topTabs = tabs.map(badge);
+
+  const current = tabs.find((t) => t.value === top)!;
+  const sub = current.children?.find((c) => c.value === subs[current.value]);
 
   return (
     <div className="flex flex-col gap-2 flex-wrap p-10">
-      <TabBar
-        value={selectedValue}
-        tabs={tabsWithBadges}
-        onChange={(value) => setSelectedValue(value)}
-      />
-      {selectedValue === "card-data" && <CardData />}
-      {selectedValue === "affiliate" && <AffiliateAdmin />}
-      {selectedValue === "signups" && <SignupsAdmin />}
-      {selectedValue === "cashkaro" && <CashKaroAdmin />}
-      {selectedValue === "gromo" && <GroMoAdmin />}
-      {selectedValue === "card-links" && <AdminLinks />}
-      {selectedValue === "campaign" && <CampaignAdmin />}
-      {selectedValue === "giftors" && <Giftors />}
-      {selectedValue === "portals" && <Portals />}
-      {selectedValue === "whatsapp" && <WhatsAppAdmin />}
-      {selectedValue === "email" && <EmailAdmin />}
-      {selectedValue === "raised-tickets" && <RaisedTickets />}
+      <TabBar value={top} tabs={topTabs} onChange={setTop} />
+      {current.children && (
+        <TabBar
+          value={subs[current.value]}
+          tabs={current.children.map(badge)}
+          onChange={(v) => setSubs((s) => ({ ...s, [current.value]: v }))}
+        />
+      )}
+      {current.render?.()}
+      {sub?.render?.()}
     </div>
   );
 };

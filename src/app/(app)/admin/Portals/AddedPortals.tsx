@@ -30,7 +30,7 @@ const AddedPortals = ({
     <div className="flex flex-col justify-start gap-4 p-10">
       {/* HEADER */}
       <div className="flex justify-between gap-2">
-        <Typography variant="h4">Portals</Typography>
+        <Typography variant="h4">Merchants</Typography>
 
         <Button onClick={() => setShowAddModal(true)}>
           Add Portal
@@ -133,7 +133,7 @@ const AddedPortals = ({
 
       {/* EMPTY */}
       {!isLoading && !data?.length && (
-        <p className="text-gray-400">No portals found</p>
+        <p className="text-gray-400">No merchants found</p>
       )}
 
       {/* MODAL */}

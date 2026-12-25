@@ -205,7 +205,7 @@ const AffiliateAdmin = () => {
     <div className="flex flex-col justify-start gap-5 p-10 max-md:p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Typography variant="h4" className="text-left">
-          Affiliate (Cuelinks)
+          Cuelinks
         </Typography>
         <div role="group" aria-label="Date range" className="flex rounded-lg border border-white/15 p-0.5">
           {RANGES.map((o) => (
