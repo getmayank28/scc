@@ -19,6 +19,7 @@ import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "
 import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
 import type { GroMoAction, GroMoActionResult, GroMoOverview } from "@/types/gromo";
 import type { SignupCampaign, SignupQuery, SignupReport } from "@/types/signups";
+import type { ShareCard, ShareLink } from "@/types/shareLink";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -79,6 +80,16 @@ export const admin = api.injectEndpoints({
     getSignupReport: builder.query<SignupReport, SignupQuery>({
       query: (q) => ({ url: `/admin/signups`, params: { ...q, clicked: String(q.clicked) } }),
       transformResponse: (res: { result: SignupReport }) => res.result,
+    }),
+
+    getShareCards: builder.query<ShareCard[], void>({
+      query: () => `/admin/share-link/cards`,
+      transformResponse: (res: { result: ShareCard[] }) => res.result,
+    }),
+    getShareLink: builder.query<ShareLink, { slug: string; phone?: string }>({
+      query: ({ slug, phone }) => ({ url: `/admin/share-link`, params: { slug, ...(phone ? { phone } : {}) } }),
+      transformResponse: (res: { result: ShareLink }) => res.result,
+      keepUnusedDataFor: 0,
     }),
 
     getCampaignReport: builder.query<CampaignAdminReport, CampaignRange>({
@@ -378,6 +389,8 @@ export const {
   useGetAffiliateOverviewQuery,
   useGetSignupCampaignsQuery,
   useGetSignupReportQuery,
+  useGetShareCardsQuery,
+  useLazyGetShareLinkQuery,
   useGetCampaignReportQuery,
   useGetCampaignUsersQuery,
   useLazyGetCampaignClaimsByPhoneQuery,

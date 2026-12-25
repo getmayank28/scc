@@ -6,7 +6,15 @@
 
 export type OutType = "card" | "portal" | "voucher" | "offer";
 
-export type OutSurface = "advisor" | "advisor-followup" | "card-info" | "home" | "optimizer" | "deals" | "campaign";
+export type OutSurface =
+  | "advisor"
+  | "advisor-followup"
+  | "card-info"
+  | "home"
+  | "optimizer"
+  | "deals"
+  | "campaign"
+  | "share"; // card link an admin shared with a customer (admin "Share card link" tab)
 
 export interface OutParams {
   type: OutType;

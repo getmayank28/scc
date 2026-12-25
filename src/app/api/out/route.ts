@@ -17,6 +17,7 @@ import { clientIp, sendMetaEvent } from "@/lib/analytics/metaCapi";
 import { trackServerEvent } from "@/lib/analytics/server";
 import Card from "@/models/Card";
 import { festiveCard } from "@/lib/campaign/festive";
+import { readCustomerTag } from "@/lib/share/customerTag";
 
 /** Readable card name for ad reporting: the campaign's own label, else the catalog name. */
 async function cardNameFor(slug: string): Promise<string> {
@@ -31,7 +32,7 @@ async function cardNameFor(slug: string): Promise<string> {
 }
 
 /**
- * GET /api/out?type=card|portal|voucher|offer&id=<slug|offerId>&surface=<surface>[&card=<slug>]
+ * GET /api/out?type=card|portal|voucher|offer&id=<slug|offerId>&surface=<surface>[&card=<slug>][&c=<customer tag>]
  *
  * Every outbound click goes through here: resolve the destination server-side,
  * monetise it (a card switched on for GroMo or CashKaro goes through that
@@ -43,7 +44,7 @@ async function cardNameFor(slug: string): Promise<string> {
  */
 
 const TYPES: OutType[] = ["card", "portal", "voucher", "offer"];
-const SURFACES: OutSurface[] = ["advisor", "advisor-followup", "card-info", "home", "optimizer", "deals", "campaign"];
+const SURFACES: OutSurface[] = ["advisor", "advisor-followup", "card-info", "home", "optimizer", "deals", "campaign", "share"];
 // Ids are only ever DB lookup values, never URLs, so they don't need a strict
 // charset — and real card slugs contain "/", "&", "+" and "–"
 // ("hpcl-coral-visa/mastercard-…"). Rejecting those sent 27 cards' Apply
@@ -84,7 +85,9 @@ export async function GET(req: NextRequest) {
     type === "card" ? id : cardParam && SLUG_RE.test(cardParam) ? cardParam : undefined;
 
   const session = await getServerSession(authOptions);
-  const userId = session?.user?._id ?? "anon";
+  // A shared link's signed customer tag stands in when the clicker is signed
+  // out; a signed-in session always wins (it's who actually clicked).
+  const userId = session?.user?._id ?? readCustomerTag(sp.get("c")) ?? "anon";
   const userAgent = req.headers.get("user-agent");
   const device = /Mobi|Android|iPhone|iPad/i.test(userAgent ?? "") ? "mobile" : "desktop";
   const cookie = req.headers.get("cookie");
