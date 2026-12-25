@@ -18,6 +18,7 @@ import type {
 import type { CashKaroOverview, MisOverview, ReviewAction, ReviewResult } from "@/types/cashkaro";
 import type { CatalogueSyncResult } from "@/lib/cashkaro/sync";
 import type { GroMoAction, GroMoActionResult, GroMoOverview } from "@/types/gromo";
+import type { SignupCampaign, SignupQuery, SignupReport } from "@/types/signups";
 import api from "./api";
 
 export const admin = api.injectEndpoints({
@@ -69,6 +70,15 @@ export const admin = api.injectEndpoints({
       query: () => ({ url: `/admin/affiliate/cashkaro`, method: "POST", body: { action: "sync" } }),
       transformResponse: (res: { result: CatalogueSyncResult }) => res.result,
       invalidatesTags: ["CashKaro"],
+    }),
+
+    getSignupCampaigns: builder.query<SignupCampaign[], void>({
+      query: () => `/admin/signups/campaigns`,
+      transformResponse: (res: { result: SignupCampaign[] }) => res.result,
+    }),
+    getSignupReport: builder.query<SignupReport, SignupQuery>({
+      query: (q) => ({ url: `/admin/signups`, params: { ...q, clicked: String(q.clicked) } }),
+      transformResponse: (res: { result: SignupReport }) => res.result,
     }),
 
     getCampaignReport: builder.query<CampaignAdminReport, CampaignRange>({
@@ -366,6 +376,8 @@ export const {
   useDeletePortalMutation,
   useLazyGetGiftorsByCardSlugQuery,
   useGetAffiliateOverviewQuery,
+  useGetSignupCampaignsQuery,
+  useGetSignupReportQuery,
   useGetCampaignReportQuery,
   useGetCampaignUsersQuery,
   useLazyGetCampaignClaimsByPhoneQuery,

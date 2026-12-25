@@ -116,6 +116,9 @@ UserSchema.index(
   { unique: true, partialFilterExpression: { isPhoneVerified: true } },
 );
 
+// Admin Signups report: users by signup campaign within an _id (signup time) range.
+UserSchema.index({ "signupAttribution.utm_campaign": 1, _id: -1 });
+
 const UserModal =
   (mongoose.models.User as mongoose.Model<User>) ||
   mongoose.model<User>("User", UserSchema);
